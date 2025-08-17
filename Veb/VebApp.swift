@@ -18,7 +18,16 @@ struct VebApp: App {
         WindowGroup {
             ContentView()
         }
+        .windowStyle(.hiddenTitleBar)
+        .windowBackgroundDragBehavior(.enabled)
         .defaultAppStorage(UserDefaults.standard)
+        
+        WindowGroup("Settings") {
+            SettingsView()
+        }
+        .windowResizability(.contentSize)
+        .defaultSize(width: 500, height: 400)
+        
         .commands {
             CommandMenu("Tools") {
                 Button("Reset chatgpt.com data") {
@@ -33,6 +42,14 @@ struct VebApp: App {
                     }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift, .option])
+            }
+            
+            CommandMenu("View") {
+                Button("Settings...") {
+                    // Open settings window
+                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                }
+                .keyboardShortcut(",", modifiers: [.command])
             }
         }
     }

@@ -9,6 +9,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     var screenDisplayLink: AnyObject?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Disable system window tab bar (prevents the blank system tab bar from showing)
+        NSWindow.allowsAutomaticWindowTabbing = false
+
         // If this is a CEF sub-process, exit with the appropriate code early.
         // This is critical for Chromium's multi-process architecture.
         let code = CEFExecuteSubprocessIfNeeded()

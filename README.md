@@ -70,6 +70,11 @@ graph TB
 - [ ] Restore scroll position across history entries; unify engine state and UI hints
 - [ ] Keyboard back/forward hooks integrated with animations
 - [ ] Edge-swipe navigation gesture integration
+- [ ] Liquid glass design with rounded windows (macOS 26)
+- [ ] Custom toolbar replacing title bar with dynamic coloring
+- [ ] Smart navigation bar (Yandex search vs direct URL)
+- [ ] Carousel-style tab system with center-active layout
+- [ ] 3D tab animations with opacity transitions
 
 ### Multi-window & Gestures
 - [ ] Unified tab view across all windows; quick search and switcher
@@ -84,6 +89,8 @@ graph TB
 - [ ] Bookmark previews (persisted), rules for titles, nested folders
 
 ### Browsing Features
+- [ ] Custom video and audio playback controls
+- [ ] Settings window with configurable browsing options
 - [ ] Automatic PWA creation; add-to-Dock
 - [ ] Downloads manager
 - [ ] Picture-in-Picture
