@@ -1,154 +1,113 @@
-# Veb - macOS CEF Browser
+# Veb
 
-A SwiftUI application that embeds the Chromium Embedded Framework (CEF) to create a modern web browser on macOS.
-
-## Features
-
-- **Modern SwiftUI Interface**: Clean, native macOS interface built with SwiftUI
-- **Full Chromium Engine**: Complete web browsing capabilities using CEF
-- **Multi-Process Architecture**: Secure and stable with CEF's process isolation
-- **macOS Integration**: Proper macOS app bundle structure with code signing
-- **Arm64 Optimized**: Built specifically for Apple Silicon Macs
-
-## Requirements
-
-- macOS 15.0+ (Sequoia)
-- Xcode 16.0+ (Beta)
-- Apple Silicon Mac (arm64)
-- Internet connection (for downloading CEF binaries)
-
-## Quick Start
-
-1. **Clone the repository:**
-   ```bash
-   git clone <repository-url>
-   cd Veb
-   ```
-
-2. **Download and build CEF:**
-   ```bash
-   ./scripts/fetch_cef.sh
-   ./scripts/build_cef_wrapper.sh
-   ```
-
-3. **Open in Xcode and build:**
-   ```bash
-   open Veb.xcodeproj
-   ```
-   
-   Or build from command line:
-   ```bash
-   xcodebuild -project Veb.xcodeproj -scheme Veb -configuration Debug build
-   ```
+Veb is a web-browser for macOS. Built on Chromium, it is performant and prioritized website's responsiveness. Built primarily with SwiftUI, it has a beautiful minimal responsive UI. Veb has the absolute minimum of settings, sidebars, split-screens, tab bars, status bars, default windows, etc. Instead, Veb has a very responsive and fluid UI, a very convenient multi-window and PiP management, and a system-wide search field.
 
 ## Architecture
 
-### Core Components
+```mermaid
+graph TB
+    subgraph UI
+        UI_Entry["App Entry (Swift/SwiftUI)"]
+        UI_NSView["NSView Bridge"]
+        UI_Menu["Context Menu Controller"]
+    end
 
-- **VebApp.swift**: SwiftUI app entry point with AppDelegate
-- **AppDelegate.swift**: Manages CEF lifecycle and message loop
-- **ContentView.swift**: Main SwiftUI interface
-- **CEFView.swift**: SwiftUI wrapper for CEF browser view
-- **CEFHostView.mm**: Objective-C++ bridge to CEF framework
+    subgraph Interface
+        IF_Protocol["Engine Interface (protocol)"]
+        IF_Callbacks["Engine Events"]
+    end
 
-### Build Scripts
+    subgraph Engine
+        ENG_Init["Engine Init"]
+        ENG_Browser["Engine Core"]
+        ENG_Procs["Helper Processes"]
+    end
 
-- **`scripts/fetch_cef.sh`**: Downloads the latest stable CEF build for macOS arm64
-- **`scripts/build_cef_wrapper.sh`**: Compiles the CEF C++ wrapper library
-- **`scripts/embed_cef.sh`**: Embeds CEF framework and creates helper apps
+    subgraph Pump
+        PUMP_Display["Display‑synced pump"]
+        PUMP_DoWork["Engine tick"]
+    end
 
-### CEF Integration
-
-The app uses CEF's multi-process architecture:
-
-- **Main Process**: SwiftUI app with embedded browser view
-- **Helper Processes**: Separate processes for rendering, GPU, network, and utility tasks
-- **External Message Pump**: Integrates CEF's event loop with macOS/SwiftUI
-
-## Development
-
-### Project Structure
-
-```
-Veb/
-├── Veb/                    # Source code
-│   ├── CEF/               # CEF integration layer
-│   ├── VebApp.swift       # App entry point
-│   ├── AppDelegate.swift  # CEF lifecycle management
-│   └── ContentView.swift  # Main UI
-├── scripts/               # Build automation
-├── Veb.xcodeproj/        # Xcode project
-└── README.md             # This file
+    UI_Entry --> UI_NSView --> IF_Protocol --> IF_Callbacks --> ENG_Browser
+    UI_Menu --> IF_Protocol
+    ENG_Init --> ENG_Browser --> ENG_Procs
+    PUMP_Display --> PUMP_DoWork --> ENG_Browser
 ```
 
-### Build Process
+## Key implementation points
 
-1. **Fetch CEF**: Downloads CEF binaries from official CDN
-2. **Build Wrapper**: Compiles CEF C++ wrapper library
-3. **Xcode Build**: 
-   - Compiles Swift/Objective-C++ code
-   - Embeds CEF framework into app bundle
-   - Creates and signs helper applications
-   - Sets up proper bundle structure
+- Display‑synced external pump: the UI and engine advance in the same cadence (high‑refresh where available).
+- Bootstrap without priority inversions: we shape main‑thread QoS during engine bring‑up, then restore.
+- Early, explicit subprocess bootstrapping: helpers know exactly where their bits and resources live.
+- Deterministic storage layout: one predictable cache/profile location per bundle, no surprises.
+- Guarded navigation surface: only web content; internal engine schemes never surface.
+- A hard UI/engine seam: the engine emits events; the UI composes experiences.
+- Native context menus: AppKit menus with precise placement by bridging coordinate spaces.
 
-### Key Implementation Details
+## Tasks
 
-- **Subprocess Detection**: Uses `__attribute__((constructor))` to detect CEF helper processes
-- **Framework Loading**: Uses `CefScopedLibraryLoader` for dynamic loading
-- **Message Loop**: External message pump with `NSTimer` for CEF event processing
-- **Bundle Structure**: Proper macOS framework layout with versioning and symlinks
+### Foundations
+- [x] Integrate basic Chromium (CEF) engine
+- [x] Correct external message pump initialization (display link → CefDoMessageLoopWork)
+- [x] Identify next engine performance improvements
+- [x] Handle Keychain prompt for "Chromium Safe Storage"
+- [x] Add app icon
+- [x] Implement Inspect Element (DevTools)
+- [x] Remove runtime warnings in UI layer and context menu
+- [x] Resolve helper process rendezvous crash path
+- [x] Implement native context menu
+- [x] Separate engine vs UI codebase cleanly
+- [ ] Complete architecture docs (component, sequence, state diagrams with progress coloring)
+- [ ] Content-type context menus (text selection, images, videos)
 
-## Troubleshooting
+### UI – Tabs & Navigation
+- [ ] Safari-like top tab bar (single liquid-glass element)
+- [ ] Tab overview with history traces and tab groups
+- [ ] Center-active tab scrolling; two-finger gestures for back/forward/tab switching
+- [ ] Distinguish unloaded/hibernated tabs (e.g., YouTube) with clear affordances
+- [ ] Back/forward navigation animations synced with history transitions
+- [ ] Per-tab local history model with pre-render/snapshot for seamless back/forward
+- [ ] Restore scroll position across history entries; unify engine state and UI hints
+- [ ] Keyboard back/forward hooks integrated with animations
+- [ ] Edge-swipe navigation gesture integration
 
-### Common Issues
+### Multi-window & Gestures
+- [ ] Unified tab view across all windows; quick search and switcher
+- [ ] Multi-window system with fluid two-finger interactions
+- [ ] Drag tab between windows with visual affordance (+ target)
+- [ ] Quick temporary windows (small, on-top, close on ESC)
 
-1. **Build Errors**: Ensure you've run the setup scripts first
-2. **Blank Window**: Check that CEF resources are properly embedded
-3. **Helper Crashes**: Verify code signing and framework paths
-4. **SSL Errors**: Normal for development builds without proper certificates
+### Interop & Data
+- [ ] Export tabs as list/Markdown; drag-out as text/links
+- [ ] Global system-wide search field (shortcut) with favorites overlay
+- [ ] Copy page info to AI provider; optional custom chat UI parsed from site
+- [ ] Bookmark previews (persisted), rules for titles, nested folders
 
-### Debug Logs
+### Browsing Features
+- [ ] Automatic PWA creation; add-to-Dock
+- [ ] Downloads manager
+- [ ] Picture-in-Picture
+- [ ] Reading mode
+- [ ] History UI
+- [ ] Minimal settings; custom cookie/permission views
+- [ ] Automatic dark mode
+- [ ] Ad blocker
+- [ ] Safari AutoFill (Keychain)
+- [ ] Printing pipeline tuned for AppKit behavior
+- [ ] Remove Google-specific Chrome surfaces; custom error/settings/empty pages
+- [ ] Custom loading pipeline and animation; responsiveness tracking
+- [ ] Error screens with network diagnostics (speed, connectivity, reason)
 
-The app outputs detailed CEF logs to help diagnose issues:
-- Network errors (SSL handshakes) are normal
-- Process entitlement warnings are expected in development
-- Helper process creation/termination is logged
+### Performance Modes
+- [ ] Energy Saving: throttling/lazy ops
+- [ ] Power Mode: hot-cache active tabs and UI-first QoS; persist scroll positions
 
-### Clean Build
+### Release
+- [ ] Entitlements and sandboxing (network, keychain, file, printing)
+- [ ] Production guardrails: activation/licensing keys, build flavors, diagnostics gating
+- [ ] Distribution: codesign, notarization, update channel
 
-To start fresh:
-```bash
-# Clean Xcode build
-xcodebuild clean
-
-# Remove downloaded CEF
-rm -rf ThirdParty/cef/
-
-# Re-run setup
-./scripts/fetch_cef.sh
-./scripts/build_cef_wrapper.sh
-```
-
-## Technical Notes
-
-### CEF Version
-- Uses latest stable macOS arm64 builds from [cef-builds.spotifycdn.com](https://cef-builds.spotifycdn.com)
-- Automatically selects compatible version for macOS arm64
-
-### Code Signing
-- Uses ad-hoc signing (`-`) for development
-- All helper apps are properly signed and structured
-- Framework includes proper `Info.plist` and bundle structure
-
-### Performance
-- External message pump prevents UI blocking
-- Multi-process architecture ensures stability
-- Optimized for Apple Silicon performance
-
-## License
-
-[Add your license here]
-
-## Contributing
-
-[Add contribution guidelines here]
+### Ports (iOS/iPad)
+- [ ] Introduce WebKit backend conforming to `BrowserControlling`
+- [ ] UI tweaks; remove multi-window for iPhone; adapt gestures
+- [ ] Feature parity plan (what's macOS-only vs shared)

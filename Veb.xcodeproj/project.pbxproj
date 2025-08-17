@@ -9,12 +9,14 @@
 /* Begin PBXBuildFile section */
 		40145CB52E4D0824002E74B5 /* Chromium Embedded Framework.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 40145CB42E4D07E2002E74B5 /* Chromium Embedded Framework.framework */; };
 		40145CC12E4D3FFF002E74B5 /* libcef_dll_wrapper.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 40145CC02E4D3FD2002E74B5 /* libcef_dll_wrapper.a */; };
+		40BE3BAF2E50B3650077D615 /* letter.icon in Resources */ = {isa = PBXBuildFile; fileRef = 40BE3BAE2E50B3650077D615 /* letter.icon */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		40145CA22E4CC9A8002E74B5 /* Veb.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Veb.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		40145CB42E4D07E2002E74B5 /* Chromium Embedded Framework.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = "Chromium Embedded Framework.framework"; path = "ThirdParty/cef/Debug/Chromium Embedded Framework.framework"; sourceTree = SOURCE_ROOT; };
 		40145CC02E4D3FD2002E74B5 /* libcef_dll_wrapper.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; name = libcef_dll_wrapper.a; path = ThirdParty/cef/libcef_dll_wrapper.a; sourceTree = SOURCE_ROOT; };
+		40BE3BAE2E50B3650077D615 /* letter.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; path = letter.icon; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -41,6 +43,7 @@
 		40145C992E4CC9A8002E74B5 = {
 			isa = PBXGroup;
 			children = (
+				40BE3BAE2E50B3650077D615 /* letter.icon */,
 				40145CB62E4D088E002E74B5 /* ThirdParty */,
 				40145CA42E4CC9A8002E74B5 /* Veb */,
 				40145CA32E4CC9A8002E74B5 /* Products */,
@@ -130,6 +133,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				40BE3BAF2E50B3650077D615 /* letter.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -318,12 +322,15 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = letter;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = Veb/Veb.debug.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = FK825CF827;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_PREVIEWS = NO;
@@ -339,6 +346,8 @@
 					"$(SRCROOT)/ThirdParty/cef",
 					"$(SRCROOT)/ThirdParty/cef/include",
 				);
+				INFOPLIST_KEY_CFBundleDisplayName = Veb;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -349,7 +358,8 @@
 					"$(SRCROOT)/ThirdParty/cef",
 				);
 				MACH_O_TYPE = mh_execute;
-				MARKETING_VERSION = 1.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1;
 				OTHER_LDFLAGS = "-Wl,-force_load,$(SRCROOT)/ThirdParty/cef/$(CONFIGURATION)/CEF.framework/CEF";
 				OTHER_SWIFT_FLAGS = "-no-link-objc-runtime";
 				PRODUCT_BUNDLE_IDENTIFIER = com.vladotpad.Veb;
@@ -371,20 +381,25 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ARCHS = arm64;
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = letter;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = NO;
 				CODE_SIGN_ENTITLEMENTS = Veb/Veb.entitlements;
+				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
-				GENERATE_INFOPLIST_FILE = YES;
+				DEVELOPMENT_TEAM = FK825CF827;
+				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = NO;
+				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(SRCROOT)/ThirdParty/cef",
 					"$(SRCROOT)/ThirdParty/cef/include",
 				);
+				INFOPLIST_KEY_CFBundleDisplayName = Veb;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -395,7 +410,8 @@
 					"$(PROJECT_DIR)/ThirdParty/cef",
 				);
 				MACH_O_TYPE = mh_execute;
-				MARKETING_VERSION = 1.0;
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				MARKETING_VERSION = 0.1;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-Wl,-force_load,$(SRCROOT)/ThirdParty/cef/Debug/CEF.framework/CEF",
@@ -426,7 +442,7 @@
 				40145CAC2E4CC9A9002E74B5 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
+			defaultConfigurationName = Debug;
 		};
 		40145CAD2E4CC9A9002E74B5 /* Build configuration list for PBXNativeTarget "Veb" */ = {
 			isa = XCConfigurationList;
@@ -435,7 +451,7 @@
 				40145CAF2E4CC9A9002E74B5 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
-			defaultConfigurationName = Release;
+			defaultConfigurationName = Debug;
 		};
 /* End XCConfigurationList section */
 	};

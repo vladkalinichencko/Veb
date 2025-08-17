@@ -18,9 +18,23 @@ int CEFExecuteSubprocessIfNeeded(void);
 }
 #endif
 
+// Context menu request callback - UI layer handles menu creation
+typedef void(^ContextMenuRequestCallback)(CGPoint location);
+
 // A lightweight NSView that hosts a CEF browser as its child view.
 @interface CEFContainerView : NSView
 - (void)loadURLString:(NSString *)urlString;
+- (void)setContextMenuRequestCallback:(ContextMenuRequestCallback)callback;
+
+// Browser actions for context menu
+- (void)goBack;
+- (void)reload;
+- (void)savePageAs;
+- (void)printPage;
+- (void)inspectElement;
+- (BOOL)canGoBack;
+- (BOOL)canGoForward;
+- (NSString *)currentURL;
 @end
 
 NS_ASSUME_NONNULL_END

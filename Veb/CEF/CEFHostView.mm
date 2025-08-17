@@ -1,47 +1,113 @@
 #import "CEFHostView.h"
 
 #import <objc/runtime.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 // CEF headers (from cef_binary distribution)
 #include "cef_app.h"
 #include "cef_browser.h"
 #include "cef_client.h"
 #include "cef_life_span_handler.h"
+#include "cef_request_handler.h"
+#include "cef_context_menu_handler.h"
+#include "cef_menu_model.h"
+#include "cef_command_ids.h"
+#include "cef_request_context.h"
 #include "cef_browser_process_handler.h"
 #include "cef_command_line.h"
+#include "cef_parser.h"
 #include "cef_version.h"
 #include "internal/cef_mac.h"
 #include "wrapper/cef_helpers.h"
 #include "wrapper/cef_library_loader.h"
+#include <atomic>
+#include <pthread/qos.h>
+#include <dispatch/dispatch.h>
+
+// SwiftUI uses a private NSApplication subclass that Chromium expects to respond
+// to -isHandlingSendEvent. Provide a compatibility implementation.
+@interface NSApplication (CEFCompat)
+- (BOOL)isHandlingSendEvent;
+- (void)setHandlingSendEvent:(BOOL)handling;
+@end
+@implementation NSApplication (CEFCompat)
+- (BOOL)isHandlingSendEvent { return NO; }
+- (void)setHandlingSendEvent:(BOOL)handling { (void)handling; }
+@end
 
 // On macOS, additional headers are needed
 #include "cef_sandbox_mac.h"
 
 // Implement CEF client in C++ (not Objective‑C). This allows returning CefRefPtr<...>
 @class CEFContainerView;
-class SimpleClient : public CefClient, public CefLifeSpanHandler {
+class SimpleClient : public CefClient, public CefLifeSpanHandler, public CefRequestHandler, public CefContextMenuHandler {
 public:
     explicit SimpleClient(CEFContainerView* owner) : owner_(owner) {}
 
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+    CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+    CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
 
     // CefLifeSpanHandler
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override;
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override;
+
+    // CefRequestHandler
+    bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool user_gesture, bool is_redirect) override;
+
+    // CefContextMenuHandler
+    void OnBeforeContextMenu(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefContextMenuParams> params, CefRefPtr<CefMenuModel> model) override;
+
+    bool OnContextMenuCommand(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefContextMenuParams> params, int command_id, EventFlags event_flags) override;
 
 private:
     CEFContainerView* owner_ = nullptr; // not retained
     IMPLEMENT_REFCOUNTING(SimpleClient);
 };
 
+// Minimal client used for the DevTools window so it does not attach into our view hierarchy.
+class DevToolsClient : public CefClient, public CefLifeSpanHandler {
+public:
+    CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+
+private:
+    IMPLEMENT_REFCOUNTING(DevToolsClient);
+};
+
+// (Removed custom View Source logic)
+
 // Minimal CefApp to set command-line switches before processes start
 class SimpleApp : public CefApp, public CefBrowserProcessHandler {
 public:
-    void OnBeforeCommandLineProcessing(const CefString& /*process_type*/, CefRefPtr<CefCommandLine> command_line) override {
-        // Critical switches to prevent CEF from interfering with SwiftUI
-        command_line->AppendSwitch("disable-web-security");
-        command_line->AppendSwitch("disable-features=VizDisplayCompositor");
+    void OnBeforeCommandLineProcessing(const CefString& process_type, CefRefPtr<CefCommandLine> command_line) override {
+        // Always avoid sandbox for this packaging setup
         command_line->AppendSwitch("no-sandbox");
+
+        // Performance and GPU/Metal features
+        command_line->AppendSwitch("enable-gpu");
+        command_line->AppendSwitch("enable-gpu-rasterization");
+        command_line->AppendSwitch("enable-zero-copy");
+        command_line->AppendSwitch("ignore-gpu-blocklist");
+        command_line->AppendSwitch("enable-accelerated-video-decode");
+        command_line->AppendSwitchWithValue("enable-features", "Metal,CanvasOopRasterization,UseSkiaRenderer");
+        command_line->AppendSwitchWithValue("disk-cache-size", "268435456"); // 256 MB
+
+        // Privacy/telemetry cuts (keep security features enabled)
+        command_line->AppendSwitch("disable-sync");
+        command_line->AppendSwitch("disable-translate");
+        command_line->AppendSwitch("disable-print-preview");
+        command_line->AppendSwitch("disable-speech-api");
+        command_line->AppendSwitch("disable-gcm-driver");
+        command_line->AppendSwitch("disable-domain-reliability");
+        command_line->AppendSwitch("no-pings");
+        command_line->AppendSwitchWithValue("disable-features", "MetricsReporting,UKM");
+        command_line->AppendSwitchWithValue("remote-debugging-port", "9222");
+
+        // Keep extensions, but disable the Cast/Media Router component extension specifically
+        command_line->AppendSwitchWithValue("load-media-router-component-extension", "0");
+
+        // NOTE: We intentionally do NOT disable VizDisplayCompositor and do NOT disable web security here
+        (void)process_type;
     }
 
     CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
@@ -57,6 +123,10 @@ public:
         command_line->AppendSwitchWithValue("resources-dir-path", resourcesDir.path.UTF8String);
         command_line->AppendSwitchWithValue("locales-dir-path", localesDir.path.UTF8String);
         command_line->AppendSwitch("no-sandbox");
+
+        // Mirror key performance/privacy flags to child processes where relevant
+        command_line->AppendSwitchWithValue("enable-features", "Metal,CanvasOopRasterization,UseSkiaRenderer");
+        command_line->AppendSwitchWithValue("disable-features", "MetricsReporting,UKM");
     }
 
 private:
@@ -77,6 +147,8 @@ private:
 static CefRefPtr<SimpleApp> g_app;
 static CefRefPtr<HelperApp> g_helper_app;
 static BOOL gCEFInitialized = NO;
+static std::atomic<bool> gCEFInitStarted(false);
+static NSString* const kCEFInitializedNotification = @"CEFInitializedNotification";
 
 // Run before main() in all processes.
 __attribute__((constructor)) static void CEFPreMainConstructor(void) {
@@ -141,6 +213,18 @@ void CEFDoMessageLoopWork(void) {
 
 void CEFEnsureInitialized(void) {
     if (gCEFInitialized) { return; }
+
+    // Ensure single init and require it on main thread to satisfy AppKit constraints.
+    {
+        bool expected = false;
+        if (!gCEFInitStarted.compare_exchange_strong(expected, true)) {
+            return; // Someone else is initializing
+        }
+    }
+    if (pthread_main_np() == 0) {
+        dispatch_sync(dispatch_get_main_queue(), ^{ CEFEnsureInitialized(); });
+        return;
+    }
 
     // --- Pre-flight Cleanup ---
     // On a crash, CEF helpers can leave behind "SingletonLock" files.
@@ -209,6 +293,7 @@ void CEFEnsureInitialized(void) {
         NSURL *cefDir = [appSupport URLByAppendingPathComponent:[NSString stringWithFormat:@"%@/CEF", bundleId]];
         [[NSFileManager defaultManager] createDirectoryAtURL:cefDir withIntermediateDirectories:YES attributes:nil error:nil];
         CefString(&settings.cache_path) = cefDir.path.UTF8String;
+        settings.persist_session_cookies = true;
 
         // Configure paths for CEF framework, resources, and helpers
         NSURL *bundleURL = [[NSBundle mainBundle] bundleURL];
@@ -237,9 +322,42 @@ void CEFEnsureInitialized(void) {
         CefString(&settings.log_file) = logFile.path.UTF8String;
     }
 
+    // Init on main; temporarily demote QoS to DEFAULT to avoid inversion, then restore.
+    qos_class_t prevClass = QOS_CLASS_UNSPECIFIED; int prevRelPri = 0;
+    pthread_get_qos_class_np(pthread_self(), &prevClass, &prevRelPri);
+    pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, 0);
     g_app = new SimpleApp();
     const bool success = CefInitialize(main_args, settings, g_app.get(), nullptr);
+    pthread_set_qos_class_self_np(prevClass, prevRelPri);
     gCEFInitialized = success ? YES : NO;
+    if (!success) {
+        gCEFInitStarted.store(false);
+        return;
+    }
+
+    if (success) {
+        // Disable Autofill and Password Manager via preferences
+        CefRefPtr<CefRequestContext> ctx = CefRequestContext::GetGlobalContext();
+        if (ctx) {
+            CefString err;
+            auto makeBool = [](bool value) {
+                CefRefPtr<CefValue> v = CefValue::Create();
+                v->SetBool(value);
+                return v;
+            };
+            ctx->SetPreference("autofill.enabled", makeBool(false), err);
+            ctx->SetPreference("autofill.profile_enabled", makeBool(false), err);
+            ctx->SetPreference("autofill.credit_card_enabled", makeBool(false), err);
+            ctx->SetPreference("credentials_enable_service", makeBool(false), err);
+            ctx->SetPreference("profile.password_manager_enabled", makeBool(false), err);
+            ctx->SetPreference("translate.enabled", makeBool(false), err);
+        }
+    }
+
+    // Notify UI on main thread that CEF is ready
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSNotificationCenter defaultCenter] postNotificationName:kCEFInitializedNotification object:nil];
+    });
 }
 
 } // extern "C"
@@ -248,9 +366,11 @@ void CEFEnsureInitialized(void) {
     CefRefPtr<CefBrowser> _browser;
     CefRefPtr<SimpleClient> _client;
     NSString *_pendingURLString;
+    ContextMenuRequestCallback _contextMenuRequestCallback;
 }
 - (void)onBrowserCreated:(CefRefPtr<CefBrowser>)browser;
 - (void)onBrowserClosed:(CefRefPtr<CefBrowser>)browser;
+- (void)_requestContextMenuAtPoint:(CGPoint)point;
 @end
 
 @implementation CEFContainerView
@@ -261,7 +381,11 @@ void CEFEnsureInitialized(void) {
         // Initialization is now handled in the AppDelegate.
         // CEFEnsureInitialized();
         _client = new SimpleClient(self);
-        [self createBrowserIfNeededWithURL:@"about:blank"];
+        if (gCEFInitialized) {
+            [self createBrowserIfNeededWithURL:@"about:blank"];
+        } else {
+            [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(_onCEFInitialized:) name:kCEFInitializedNotification object:nil];
+        }
     }
     return self;
 }
@@ -272,6 +396,7 @@ void CEFEnsureInitialized(void) {
         _browser = nullptr;
     }
     _client = nullptr;
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:kCEFInitializedNotification object:nil];
 }
 
 - (void)layout {
@@ -299,11 +424,25 @@ void CEFEnsureInitialized(void) {
 - (void)loadURLString:(NSString *)urlString {
     if (!_browser) {
         _pendingURLString = [urlString copy];
-        [self createBrowserIfNeededWithURL:urlString];
+        if (gCEFInitialized) {
+            [self createBrowserIfNeededWithURL:urlString];
+        }
         return;
     }
     CefString cefURL = urlString.UTF8String;
     _browser->GetMainFrame()->LoadURL(cefURL);
+}
+
+- (void)setContextMenuRequestCallback:(ContextMenuRequestCallback)callback {
+    _contextMenuRequestCallback = [callback copy];
+}
+
+- (void)_onCEFInitialized:(NSNotification *)note {
+    [[NSNotificationCenter defaultCenter] removeObserver:self name:kCEFInitializedNotification object:nil];
+    if (!_browser) {
+        NSString *url = _pendingURLString ?: @"about:blank";
+        [self createBrowserIfNeededWithURL:url];
+    }
 }
 
 - (void)onBrowserCreated:(CefRefPtr<CefBrowser>)browser {
@@ -331,6 +470,96 @@ void CEFEnsureInitialized(void) {
     }
 }
 
+// MARK: - Browser Actions
+
+- (void)goBack {
+    if (_browser && _browser->CanGoBack()) {
+        _browser->GoBack();
+    }
+}
+
+- (void)reload {
+    if (_browser) {
+        _browser->Reload();
+    }
+}
+
+- (void)savePageAs {
+    if (!_browser) return;
+    
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.allowedContentTypes = @[UTTypeHTML];
+    panel.nameFieldStringValue = @"webpage.html";
+    
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        if (result == NSModalResponseOK && panel.URL) {
+            // Save the current page HTML
+            if (self->_browser) {
+                CefRefPtr<CefFrame> frame = self->_browser->GetMainFrame();
+                if (frame) {
+                    // Get page source and save it
+                    // For now, we'll save the URL to the file as a simple HTML redirect
+                    NSString *url = [NSString stringWithUTF8String:frame->GetURL().ToString().c_str()];
+                    NSString *htmlContent = [NSString stringWithFormat:@"<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"0;url=%@\"></head><body><p>Redirecting to <a href=\"%@\">%@</a></p></body></html>", url, url, url];
+                    [htmlContent writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                }
+            }
+        }
+    }];
+}
+
+- (void)printPage {
+    if (!_browser) return;
+    
+    // Use native macOS print dialog instead of Chromium's
+    NSView *browserView = (__bridge NSView *)_browser->GetHost()->GetWindowHandle();
+    if (browserView) {
+        NSPrintOperation *printOp = [NSPrintOperation printOperationWithView:browserView];
+        printOp.showsPrintPanel = YES;
+        printOp.showsProgressPanel = YES;
+        [printOp runOperationModalForWindow:self.window delegate:nil didRunSelector:nil contextInfo:nil];
+    }
+}
+
+- (void)inspectElement {
+    if (_browser) {
+        CefWindowInfo window_info;
+        CefBrowserSettings devtools_settings;
+        _browser->GetHost()->ShowDevTools(window_info, new DevToolsClient(), devtools_settings, CefPoint());
+    }
+}
+
+- (BOOL)canGoBack {
+    return _browser ? _browser->CanGoBack() : NO;
+}
+
+- (BOOL)canGoForward {
+    return _browser ? _browser->CanGoForward() : NO;
+}
+
+- (NSString *)currentURL {
+    if (_browser) {
+        CefRefPtr<CefFrame> frame = _browser->GetMainFrame();
+        if (frame) {
+            return [NSString stringWithUTF8String:frame->GetURL().ToString().c_str()];
+        }
+    }
+    return @"";
+}
+
+// MARK: - Context Menu
+
+- (void)rightMouseDown:(NSEvent *)event {
+    NSPoint pSelf = [self convertPoint:event.locationInWindow fromView:nil];
+    [self _requestContextMenuAtPoint:CGPointMake(pSelf.x, pSelf.y)];
+}
+
+- (void)_requestContextMenuAtPoint:(CGPoint)point {
+    if (_contextMenuRequestCallback) {
+        _contextMenuRequestCallback(point);
+    }
+}
+
 @end
 
 // MARK: - SimpleClient (CEF callbacks)
@@ -345,4 +574,42 @@ void SimpleClient::OnBeforeClose(CefRefPtr<CefBrowser> browser) {
     if (owner_) {
         [owner_ onBrowserClosed:browser];
     }
+}
+
+bool SimpleClient::OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool /*user_gesture*/, bool /*is_redirect*/) {
+    const CefString& url = request->GetURL();
+    CefURLParts parts;
+    if (CefParseURL(url, parts)) {
+        CefString scheme(&parts.scheme);
+        if (scheme == "chrome" || scheme == "chrome-extension") {
+            return true; // cancel navigation
+        }
+    }
+    return false;
+}
+
+void SimpleClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefContextMenuParams> params, CefRefPtr<CefMenuModel> model) {
+    // Clear the entire context menu to disable CEF's default menu.
+    // We'll handle context menu in SwiftUI instead.
+    model->Clear();
+    // Forward to SwiftUI menu presenter on the main thread.
+    if (owner_) {
+        const int x = params->GetXCoord();
+        const int y = params->GetYCoord();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [owner_ _requestContextMenuAtPoint:CGPointMake(x, y)];
+        });
+    }
+}
+
+bool SimpleClient::OnContextMenuCommand(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefContextMenuParams> params, int command_id, EventFlags /*event_flags*/) {
+    if (command_id == IDC_CONTENT_CONTEXT_INSPECTELEMENT || command_id == IDC_DEV_TOOLS_INSPECT) {
+        CefWindowInfo window_info;
+        CefBrowserSettings devtools_settings;
+        CefPoint inspect_at(params->GetXCoord(), params->GetYCoord());
+        browser->GetHost()->ShowDevTools(window_info, new DevToolsClient(), devtools_settings, inspect_at);
+        return true;
+    }
+    // Let default handling occur for other commands
+    return false;
 }
