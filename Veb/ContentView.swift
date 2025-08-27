@@ -8,6 +8,7 @@
 import SwiftUI
 import AppKit
 import ObjectiveC
+import QuartzCore
 
 // Associated key for storing the right-click monitor on the window
 private var kRightClickMonitorKey: UInt8 = 0
@@ -22,6 +23,13 @@ struct ContentView: View {
 	@State private var tabs: [TabData] = [TabData(title: "Yandex", url: "https://ya.ru")]
 	@State private var currentIndex: Int = 0
 
+	// Listen for toolbar plus tapped
+	init() {
+		NotificationCenter.default.addObserver(forName: NSNotification.Name("VebAddTab"), object: nil, queue: .main) { _ in
+			// noop here; handled in onReceive below (avoid mutating @State in init)
+		}
+	}
+
 	var body: some View {
 		ZStack {
 			// Web content fills entire window; show current tab
@@ -35,7 +43,16 @@ struct ContentView: View {
 		.background(TitlebarAccessory {
 			TabStripView(tabs: $tabs, currentIndex: $currentIndex)
 		})
+		.onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("VebAddTab"))) { _ in
+			addNewTab()
+		}
 		.background(WindowConfigurator())
+	}
+
+	private func addNewTab() {
+		let new = TabData(title: "New Tab", url: "https://ya.ru")
+		tabs.append(new)
+		currentIndex = tabs.count - 1
 	}
 }
 
@@ -45,7 +62,7 @@ private struct TitlebarAccessory<Content: View>: NSViewRepresentable {
 
 	final class Coordinator {
 		var accessory: NSTitlebarAccessoryViewController?
-		var hosting: NSHostingView<AnyView>?
+		var hosting: TitlebarHostingView?
 	}
 
 	func makeCoordinator() -> Coordinator { Coordinator() }
@@ -60,7 +77,7 @@ private struct TitlebarAccessory<Content: View>: NSViewRepresentable {
 				hosting.rootView = anyView
 				hosting.needsLayout = true
 			} else {
-				let hosting = NoMenuHostingView(rootView: anyView)
+				let hosting = TitlebarHostingView(rootView: anyView)
 				hosting.translatesAutoresizingMaskIntoConstraints = false
 				let accessory = NSTitlebarAccessoryViewController()
 				accessory.view = hosting
@@ -68,13 +85,15 @@ private struct TitlebarAccessory<Content: View>: NSViewRepresentable {
 				context.coordinator.accessory = accessory
 				context.coordinator.hosting = hosting
 				window.addTitlebarAccessoryViewController(accessory)
-				hosting.heightAnchor.constraint(equalToConstant: 44).isActive = true
+				hosting.heightAnchor.constraint(equalToConstant: 56).isActive = true
 				if let sv = hosting.superview {
 					hosting.leadingAnchor.constraint(equalTo: sv.leadingAnchor).isActive = true
 					hosting.trailingAnchor.constraint(equalTo: sv.trailingAnchor).isActive = true
 					hosting.topAnchor.constraint(equalTo: sv.topAnchor).isActive = true
 					hosting.bottomAnchor.constraint(equalTo: sv.bottomAnchor).isActive = true
 				}
+				// Start hidden until hovered
+				hosting.setHidden(true, animated: false)
 			}
 		}
 	}
@@ -177,12 +196,14 @@ private final class ToolbarDelegate: NSObject, NSToolbarDelegate {
 
 private struct PlusButtonView: View {
 	var body: some View {
-		Button(action: { /* hook: create new tab/window */ }) {
+		Button(action: { NotificationCenter.default.post(name: NSNotification.Name("VebAddTab"), object: nil) }) {
 			Image(systemName: "plus")
-				.font(.system(size: 15, weight: .semibold))
+				.font(.system(size: 16, weight: .semibold))
 		}
 		.buttonStyle(.borderless)
-		.controlSize(.large)
+		.controlSize(.regular)
+		.frame(width: 40, height: 40)
+		.background(.ultraThinMaterial, in: Circle())
 		.glassEffect(.regular, in: Circle())
 	}
 }
@@ -217,11 +238,7 @@ private struct TabStripView: View {
 					}
 					.buttonStyle(.plain)
 				}
-				Button(action: addNewTab) {
-					Image(systemName: "plus")
-						.padding(8)
-						.background(.ultraThinMaterial, in: Circle())
-				}
+				// toolbar + button handles adding tabs
 			}
 			.padding(.horizontal, 10)
 		}
@@ -235,10 +252,77 @@ private struct TabStripView: View {
 	}
 }
 
-// Hosting view that suppresses the toolbar contextual menu for accessory hosting
-private final class NoMenuHostingView: NSHostingView<AnyView> {
-	override func menu(for event: NSEvent) -> NSMenu? { nil }
-	override func rightMouseDown(with event: NSEvent) { /* swallow */ }
+// Titlebar hosting view that can auto-hide and intercept right-clicks for the titlebar area
+private final class TitlebarHostingView: NSHostingView<AnyView> {
+    private var trackingArea: NSTrackingArea?
+    private var isHiddenState: Bool = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        setupTracking()
+        wantsLayer = true
+        layer?.masksToBounds = false
+    }
+
+    func setupTracking() {
+        if let ta = trackingArea {
+            removeTrackingArea(ta)
+        }
+        let opts: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+        trackingArea = NSTrackingArea(rect: bounds, options: opts, owner: self, userInfo: nil)
+        if let ta = trackingArea {
+            addTrackingArea(ta)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        setHidden(false, animated: true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        setHidden(true, animated: true)
+    }
+
+    func setHidden(_ hidden: Bool, animated: Bool) {
+        guard hidden != isHiddenState else { return }
+        isHiddenState = hidden
+        let targetY: CGFloat = hidden ? -bounds.height : 0
+        if animated {
+            let duration: CFTimeInterval = 0.22
+            if let lay = layer {
+                // Animate translation.y
+                let transAnim = CABasicAnimation(keyPath: "transform.translation.y")
+                transAnim.toValue = targetY
+                transAnim.duration = duration
+                transAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                // Animate opacity
+                let alphaAnim = CABasicAnimation(keyPath: "opacity")
+                alphaAnim.toValue = hidden ? 0.0 : 1.0
+                alphaAnim.duration = duration
+                alphaAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(duration)
+                lay.add(transAnim, forKey: "transformY")
+                lay.add(alphaAnim, forKey: "opacityAnim")
+                // Update model layer
+                lay.setAffineTransform(CGAffineTransform(translationX: 0, y: targetY))
+                lay.opacity = hidden ? 0.0 : 1.0
+                CATransaction.commit()
+            } else {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = duration
+                    self.alphaValue = hidden ? 0.0 : 1.0
+                }, completionHandler: nil)
+            }
+        } else {
+            layer?.setAffineTransform(CGAffineTransform(translationX: 0, y: targetY))
+            alphaValue = hidden ? 0.0 : 1.0
+        }
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+    override func rightMouseDown(with event: NSEvent) { /* swallow */ }
 }
 
 #Preview {
