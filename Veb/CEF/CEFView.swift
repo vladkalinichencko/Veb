@@ -42,7 +42,10 @@ struct CEFNSViewRepresentable: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: CEFContainerView, context: Context) {
-        nsView.loadURLString(urlString)
+        let current = nsView.currentURL()
+        if current != urlString {
+            nsView.loadURLString(urlString)
+        }
         
         // Update controller references asynchronously to avoid state modification during view update
         DispatchQueue.main.async {

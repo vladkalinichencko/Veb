@@ -6,342 +6,372 @@
 //
 
 import SwiftUI
-import Combine
 
 struct TabData: Identifiable, Equatable {
     let id = UUID()
     var title: String
     var url: String
     var isActive: Bool = false
-    
+
     static func == (lhs: TabData, rhs: TabData) -> Bool {
         lhs.id == rhs.id
     }
 }
 
 struct ContentView: View {
+    // Minimal state: list of tabs and current index
     @State private var tabs: [TabData] = [
         TabData(title: "Yandex", url: "https://ya.ru", isActive: true)
     ]
-    @State private var currentTabIndex = 0
-    @State private var navigationText = "Yandex"
-    @State private var isEditingNavigation = false
-    @FocusState private var isNavigationFocused: Bool
-    @State private var circularOffset: Double = 0 // For circular tab rotation
-    @StateObject private var colorExtractor = PixelColorExtractor()
-    @State private var colorSampleTimer = Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()
-    @AppStorage("tabAnimationSpeed") private var animationSpeed = 0.3
-    @AppStorage("glassEffectIntensity") private var glassIntensity = 0.8
-    
-    // Tab display constants
-    private let maxTabWidth: CGFloat = 120
-    private let tabSpacing: CGFloat = 8
-    
-    // Calculate circular projection parameters
-    private func circularProjection(containerWidth: CGFloat) -> (radius: CGFloat, angleStep: CGFloat) {
-        let radius = containerWidth / 2
-        let totalTabs = tabs.count
-        let angleStep = totalTabs > 1 ? (CGFloat.pi / max(Double(totalTabs - 1), 1.0)) : 0
-        return (radius, angleStep)
-    }
-    
-    // Check if circular mode should be enabled
-    private func shouldUseCircularMode(containerWidth: CGFloat) -> Bool {
-        let estimatedLinearWidth = CGFloat(tabs.count) * (maxTabWidth + tabSpacing)
-        return estimatedLinearWidth > containerWidth && tabs.count > 2
-    }
-    
-    // Calculate tab position and visibility
-    private func tabProperties(for index: Int, containerWidth: CGFloat) -> (x: CGFloat, scale: CGFloat, opacity: CGFloat, isVisible: Bool) {
-        guard shouldUseCircularMode(containerWidth: containerWidth) else {
-            // Linear mode - simple centered layout
-            let totalWidth = CGFloat(tabs.count) * (maxTabWidth + tabSpacing) - tabSpacing
-            let startX = (containerWidth - totalWidth) / 2
-            let x = startX + CGFloat(index) * (maxTabWidth + tabSpacing)
-            return (x, 1.0, 1.0, true)
-        }
-        
-        // Circular mode
-        let projection = circularProjection(containerWidth: containerWidth)
-        let relativeIndex = Double(index - currentTabIndex) + circularOffset
-        let angle = relativeIndex * projection.angleStep
-        
-        // Only render visible half of circle (-π/2 to π/2)
-        let isVisible = abs(angle) <= CGFloat.pi / 2
-        
-        guard isVisible else {
-            return (0, 0, 0, false)
-        }
-        
-        let cosAngle = cos(angle)
-        let scale = max(0, cosAngle)
-        let opacity = max(0, cosAngle)
-        
-        // Project to horizontal position across full available width
-        // Keep a small inset equal to half maxTabWidth to avoid clipping at edges
-        let usableRadius = max(0, projection.radius - maxTabWidth / 2)
-        let x = (containerWidth / 2) + sin(angle) * usableRadius
-        
-        return (x, scale, opacity, true)
-    }
-    
-    private var trackpadScrollGesture: some Gesture {
-        DragGesture()
-            .onChanged { value in
-                // Convert drag to circular rotation
-                let sensitivity: CGFloat = 0.01
-                let translation = value.translation
-                let deltaOffset = -Double(translation.width * sensitivity)
-                    
-                withAnimation(.interactiveSpring(response: 0.3, dampingFraction: 0.7)) {
-                    circularOffset = deltaOffset
-                    
-                    // Snap to nearest tab when close enough
-                    let snapThreshold = 0.3
-                    let nearestTabOffset = round(circularOffset)
-                    if abs(circularOffset - nearestTabOffset) < snapThreshold {
-                        let newIndex = currentTabIndex + Int(nearestTabOffset)
-                        if newIndex >= 0 && newIndex < tabs.count {
-                            switchToTab(newIndex)
-                            circularOffset = 0
-                        }
-                    }
-                }
-            }
-            .onEnded { _ in
-                // Snap to nearest tab
-                withAnimation(.spring(response: animationSpeed, dampingFraction: 0.8)) {
-                    let nearestTabOffset = round(circularOffset)
-                    let newIndex = currentTabIndex + Int(nearestTabOffset)
-                    
-                    if newIndex >= 0 && newIndex < tabs.count {
-                        switchToTab(newIndex)
-                    }
-                    circularOffset = 0
-                }
-            }
-    }
-    
+    @State private var currentTabIndex: Int = 0
+    @State private var editingTabId: UUID? = nil
+    @State private var editingText: String = ""
+
     var body: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                // Custom toolbar with circular tabs
-                circularTabToolbar(geometry: geometry)
-                    .frame(height: 60)
-                
-                // Web content: show only the active tab's web view to avoid system TabView UI
-                if tabs.indices.contains(currentTabIndex) {
-                    CEFWebView(urlString: tabs[currentTabIndex].url)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                } else {
-                    Color.clear
+        ZStack {
+            ZStack {
+                ForEach(0..<tabs.count, id: \.self) { index in
+                    let tab = tabs[index]
+                    CEFWebView(urlString: tab.url)
+                        .id(tab.id)
+                        .opacity(index == currentTabIndex ? 1 : 0)
+                        .allowsHitTesting(index == currentTabIndex)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.clear)
-            // Continuously sample dominant color from the current page
-            .onReceive(colorSampleTimer) { _ in
-                extractColorFromCurrentView()
-            }
-            // Keep active tab flags in sync (two-parameter closure form for macOS 14+)
-            .onChange(of: currentTabIndex) { _, newIndex in
-                updateActiveTab(newIndex)
-            }
+            .ignoresSafeArea()
         }
-    }
-    
-    private func circularTabToolbar(geometry: GeometryProxy) -> some View {
-        let trafficLightSpace: CGFloat = 80 // Space for traffic light controls
-        let plusButtonSpace: CGFloat = 50   // Space for plus button
-        let containerWidth = geometry.size.width - trafficLightSpace - plusButtonSpace
-        
-        return HStack(spacing: 0) {
-            // Traffic light space
-            Spacer()
-                .frame(width: trafficLightSpace)
-            
-            // Main tab container
-            ZStack {
-                // Background: Circular projected tabs (only visible half)
-                circularTabsBackground(containerWidth: containerWidth)
-                
-                // Foreground: Liquid glass capsule with active tab name
-                liquidGlassCapsule()
-                    .frame(maxWidth: min(maxTabWidth, containerWidth * 0.6))
-            }
-            .frame(width: containerWidth)
-            .gesture(trackpadScrollGesture)
-            
-            // Plus button
-            addTabButton()
-                .frame(width: plusButtonSpace)
-        }
-        .padding(.vertical, 12)
         .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(colorExtractor.dominantColor)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(Color.white.opacity(0.2), lineWidth: 0.5)
+            TitlebarAccessory {
+                TabStripView(
+                    tabs: tabs,
+                    currentIndex: currentTabIndex,
+                    editingTabId: editingTabId,
+                    editingText: editingText,
+                    onSelect: { index in switchToTab(index) },
+                    onAdd: { addNewTab() },
+                    onClose: { index in closeTab(index) },
+                    onBeginEdit: { index in beginEdit(for: index) },
+                    onCommitEdit: { index, text in commitEdit(for: index, text: text) },
+                    onCancelEdit: { cancelEdit() }
                 )
+            }
         )
+        .background(WindowConfigurator())
     }
-    
-    private func circularTabsBackground(containerWidth: CGFloat) -> some View {
-        ZStack {
-            ForEach(tabs.indices, id: \.self) { index in
-                let properties = tabProperties(for: index, containerWidth: containerWidth)
-                
-                if properties.isVisible {
-                    Text(tabs[index].title)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(.primary.opacity(properties.opacity))
-                        .frame(maxWidth: maxTabWidth)
-                        .position(x: properties.x, y: 30) // vertically centered in 60pt toolbar
-                        .scaleEffect(x: properties.scale, y: 1.0)
-                        .opacity(properties.opacity)
-                        .onTapGesture {
-                            withAnimation(.spring(response: animationSpeed, dampingFraction: 0.8)) {
-                                switchToTab(index)
-                                circularOffset = 0
-                            }
-                        }
-                }
-            }
-        }
+
+    private var activeTitle: String {
+        tabs.indices.contains(currentTabIndex) ? tabs[currentTabIndex].title : ""
     }
-    
-    private func liquidGlassCapsule() -> some View {
-        let activeTabTitle = tabs.indices.contains(currentTabIndex) ? tabs[currentTabIndex].title : ""
-        
-        return HStack {
-            if isEditingNavigation {
-                TextField("Enter URL or search query", text: $navigationText)
-                    .textFieldStyle(.plain)
-                    .onSubmit {
-                        handleNavigation()
-                        isEditingNavigation = false
-                    }
-                    .focused($isNavigationFocused)
-            } else {
-                Button(action: {
-                    isEditingNavigation = true
-                    isNavigationFocused = true
-                }) {
-                    HStack {
-                        Image(systemName: "globe")
-                            .foregroundColor(.secondary)
-                        Text(activeTabTitle)
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                        Spacer()
-                        Image(systemName: "pencil")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                }
-                .buttonStyle(PlainButtonStyle())
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(.ultraThinMaterial)
-        .clipShape(Capsule())
-        .animation(.spring(response: animationSpeed, dampingFraction: 0.7), value: activeTabTitle)
-    }
-    
-    private func addTabButton() -> some View {
-        Button(action: addNewTab) {
-            Image(systemName: "plus")
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(.primary)
-                .frame(width: 30, height: 30)
-                .background(.ultraThinMaterial)
-                .clipShape(Circle())
-        }
-        .buttonStyle(PlainButtonStyle())
+
+    private func addNewTab() {
+        let new = TabData(title: "Yandex", url: "https://ya.ru", isActive: true)
+        tabs.append(new)
+        currentTabIndex = tabs.count - 1
     }
     
     private func switchToTab(_ index: Int) {
-        guard index != currentTabIndex && index < tabs.count else { return }
-        
-        withAnimation(.spring(response: animationSpeed, dampingFraction: 0.8)) {
-            tabs[currentTabIndex].isActive = false
-            currentTabIndex = index
-            tabs[index].isActive = true
-            navigationText = tabs[index].title
-        }
-        // color sampling continues via timer
+        guard tabs.indices.contains(index) else { return }
+        currentTabIndex = index
     }
-    
-    private func addNewTab() {
-        let newTab = TabData(title: "Yandex", url: "https://ya.ru")
-        
-        withAnimation(.spring(response: animationSpeed, dampingFraction: 0.7)) {
-            tabs[currentTabIndex].isActive = false
-            tabs.append(newTab)
-            currentTabIndex = tabs.count - 1
-            tabs[currentTabIndex].isActive = true
-            navigationText = "Yandex"
-            circularOffset = 0
-            isEditingNavigation = true
-            isNavigationFocused = true
+
+    private func closeTab(_ index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        tabs.remove(at: index)
+        if tabs.isEmpty {
+            tabs = [TabData(title: "New Tab", url: "https://ya.ru", isActive: true)]
+            currentTabIndex = 0
+        } else if index <= currentTabIndex {
+            currentTabIndex = max(0, currentTabIndex - 1)
+        }
+        if let eid = editingTabId, !tabs.contains(where: { $0.id == eid }) {
+            editingTabId = nil
+            editingText = ""
         }
     }
-    
-    private func updateActiveTab(_ index: Int) {
-        for i in tabs.indices {
-            tabs[i].isActive = (i == index)
-        }
-        navigationText = tabs[index].title
+
+    private func beginEdit(for index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        editingTabId = tabs[index].id
+        editingText = tabs[index].url
     }
-    
-    private func handleNavigation() {
-        let input = navigationText.trimmingCharacters(in: .whitespacesAndNewlines)
-        
-        // Smart navigation logic
-        var finalURL: String
-        if input.contains(".") && !input.contains(" ") {
-            // Looks like a URL
-            finalURL = input.hasPrefix("http") ? input : "https://\(input)"
-        } else {
-            // Treat as search query for Yandex
-            let encodedQuery = input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? input
-            finalURL = "https://yandex.com/search/?text=\(encodedQuery)"
-        }
-        
-        // Update current tab
-        tabs[currentTabIndex].url = finalURL
-        tabs[currentTabIndex].title = input
-        
-        // color sampling continues via timer
+
+    private func commitEdit(for index: Int, text: String) {
+        guard tabs.indices.contains(index) else { return }
+        let normalized = normalizeInputToURL(text)
+        tabs[index].url = normalized
+        tabs[index].title = titleFromURLString(normalized)
+        editingTabId = nil
+        editingText = ""
+        currentTabIndex = index
     }
-    
-    private func extractColorFromCurrentView() {
-        // Find the current CEF view and extract color from it
-        guard let window = NSApplication.shared.keyWindow,
-              let contentView = window.contentView else { return }
-        
-        // Look for CEF views in the content hierarchy
-        if let cefView = findCEFView(in: contentView) {
-            colorExtractor.extractColorFromView(cefView)
-        }
+
+    private func cancelEdit() {
+        editingTabId = nil
+        editingText = ""
     }
-    
-    private func findCEFView(in view: NSView) -> NSView? {
-        // Look for CEF container view
-        if String(describing: type(of: view)).contains("CEF") {
-            return view
+
+    private func normalizeInputToURL(_ input: String) -> String {
+        var s = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "https://ya.ru" }
+        if let url = URL(string: s), url.scheme != nil {
+            return s
         }
-        
-        for subview in view.subviews {
-            if let found = findCEFView(in: subview) {
-                return found
+        if let _ = URLComponents(string: s) {
+            return "https://" + s
+        }
+        return "https://" + s
+    }
+
+    private func titleFromURLString(_ s: String) -> String {
+        guard let url = URL(string: s) else { return s }
+        return url.host ?? s
+    }
+}
+
+// MARK: - Titlebar Accessory (custom content without SwiftUI toolbar)
+private struct TitlebarAccessory<Content: View>: NSViewRepresentable {
+    let content: () -> Content
+
+    final class Coordinator {
+        var accessory: NSTitlebarAccessoryViewController?
+        var hosting: NSHostingView<AnyView>?
+        let toolbarDelegate = MinimalToolbarDelegate()
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            guard let window = nsView.window else { return }
+
+            // Ensure window is classified as a toolbar window to get larger corner radius
+            if window.toolbar == nil {
+                let tb = NSToolbar(identifier: NSToolbar.Identifier("Veb.MinimalToolbar"))
+                tb.delegate = context.coordinator.toolbarDelegate
+                tb.displayMode = .iconOnly
+                tb.sizeMode = .regular
+                tb.allowsUserCustomization = false
+                tb.autosavesConfiguration = false
+                window.toolbar = tb
+                window.toolbarStyle = .unifiedCompact
+                window.toolbar?.isVisible = true
+                if let tb = window.toolbar {
+                    tb.allowsUserCustomization = false
+                    tb.autosavesConfiguration = false
+                    tb.delegate = context.coordinator.toolbarDelegate
+                }
+                window.titleVisibility = .hidden
+                window.titlebarAppearsTransparent = true
+                window.styleMask.insert(.fullSizeContentView)
+                window.isMovableByWindowBackground = true
+            }
+
+            let anyView = AnyView(content())
+            if let hosting = context.coordinator.hosting {
+                hosting.rootView = anyView
+                hosting.needsLayout = true
+            } else {
+                let hosting = NoMenuHostingView(rootView: anyView)
+                hosting.translatesAutoresizingMaskIntoConstraints = false
+                // Interceptor accessory to swallow right-clicks across titlebar
+                let interceptor = NSTitlebarAccessoryViewController()
+                let interceptView = NoMenuView()
+                interceptView.translatesAutoresizingMaskIntoConstraints = false
+                interceptor.view = interceptView
+                interceptor.layoutAttribute = .top
+                window.addTitlebarAccessoryViewController(interceptor)
+                if let svI = interceptView.superview {
+                    interceptView.leadingAnchor.constraint(equalTo: svI.leadingAnchor).isActive = true
+                    interceptView.trailingAnchor.constraint(equalTo: svI.trailingAnchor).isActive = true
+                    interceptView.topAnchor.constraint(equalTo: svI.topAnchor).isActive = true
+                    interceptView.bottomAnchor.constraint(equalTo: svI.bottomAnchor).isActive = true
+                }
+
+                let accessory = NSTitlebarAccessoryViewController()
+                accessory.view = hosting
+                accessory.layoutAttribute = .top
+                context.coordinator.accessory = accessory
+                context.coordinator.hosting = hosting
+
+                // Insert as a centered accessory if possible (fallback to trailing)
+                window.addTitlebarAccessoryViewController(accessory)
+
+                // Constrain height and pin to fill the titlebar width
+                hosting.heightAnchor.constraint(equalToConstant: 44).isActive = true
+                if let sv = hosting.superview {
+                    hosting.leadingAnchor.constraint(equalTo: sv.leadingAnchor).isActive = true
+                    hosting.trailingAnchor.constraint(equalTo: sv.trailingAnchor).isActive = true
+                    hosting.topAnchor.constraint(equalTo: sv.topAnchor).isActive = true
+                    hosting.bottomAnchor.constraint(equalTo: sv.bottomAnchor).isActive = true
+                }
             }
         }
-        
+    }
+}
+
+private final class MinimalToolbarDelegate: NSObject, NSToolbarDelegate {
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        return [NSToolbarItem.Identifier("HiddenItem")]
+    }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        return [NSToolbarItem.Identifier("HiddenItem")]
+    }
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if itemIdentifier == NSToolbarItem.Identifier("HiddenItem") {
+            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+            item.view = NSView(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
+            return item
+        }
         return nil
+    }
+}
+
+// Hosting view that suppresses the toolbar contextual menu
+private final class NoMenuHostingView: NSHostingView<AnyView> {
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+    override func rightMouseDown(with event: NSEvent) { /* swallow */ }
+}
+
+// Empty NSView that swallows right-clicks (for full-titlebar interception)
+private final class NoMenuView: NSView {
+    override func menu(for event: NSEvent) -> NSMenu? { nil }
+    override func rightMouseDown(with event: NSEvent) { /* swallow */ }
+}
+
+private struct TabStripView: View {
+    let tabs: [TabData]
+    let currentIndex: Int
+    let editingTabId: UUID?
+    let editingText: String
+    let onSelect: (Int) -> Void
+    let onAdd: () -> Void
+    let onClose: (Int) -> Void
+    let onBeginEdit: (Int) -> Void
+    let onCommitEdit: (Int, String) -> Void
+    let onCancelEdit: () -> Void
+
+    @State private var hoveredTabId: UUID? = nil
+    @FocusState private var focusedTabId: UUID?
+    @State private var localEditingText: String = ""
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ZStack(alignment: .trailing) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(0..<tabs.count, id: \.self) { index in
+                            let tab = tabs[index]
+                            ZStack(alignment: .trailing) {
+                                if index == currentIndex {
+                                    Capsule().fill(.ultraThinMaterial)
+                                        .frame(height: 44)
+                                }
+                                HStack(spacing: 8) {
+                                    Image(systemName: "globe")
+                                        .font(.system(size: 14))
+                                    if editingTabId == tab.id {
+                                        TextField("", text: Binding(
+                                            get: { localEditingText },
+                                            set: { localEditingText = $0 }
+                                        ), onCommit: {
+                                            onCommitEdit(index, localEditingText)
+                                        })
+                                        .textFieldStyle(.plain)
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .foregroundColor(.primary)
+                                        .focused($focusedTabId, equals: tab.id)
+                                        .onAppear { localEditingText = editingText }
+                                        .background(Color.clear)
+                                    } else {
+                                        Text(tab.title)
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 6)
+                                            .background(Capsule().fill(.ultraThinMaterial).opacity(index == currentIndex ? 0.6 : 0))
+                                    }
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 10)
+
+                                if hoveredTabId == tab.id || index == currentIndex {
+                                    Button(action: { onClose(index) }) {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .padding(6)
+                                            .background(.ultraThinMaterial)
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(.trailing, 6)
+                                }
+                            }
+                            .foregroundColor(index == currentIndex ? .primary : .secondary)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if index == currentIndex {
+                                    onBeginEdit(index)
+                                    localEditingText = editingText
+                                    focusedTabId = tab.id
+                                } else {
+                                    onSelect(index)
+                                }
+                            }
+                            .onHover { isHover in
+                                hoveredTabId = isHover ? tab.id : (hoveredTabId == tab.id ? nil : hoveredTabId)
+                            }
+                            .animation(.easeInOut(duration: 0.15), value: hoveredTabId)
+                            .id(tab.id)
+                            .frame(minWidth: editingTabId == tab.id ? 360 : nil)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.trailing, 56)
+                }
+
+                Button(action: onAdd) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .padding(.horizontal, 16)
+                        .frame(height: 44)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+                .frame(minWidth: 44)
+                .buttonStyle(.plain)
+                .padding(.trailing, 10)
+            }
+            .frame(maxWidth: .infinity)
+            .onChange(of: currentIndex, { _, newValue in
+                if tabs.indices.contains(newValue) {
+                    let id = tabs[newValue].id
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            })
+            .onChange(of: editingTabId, { _, newValue in
+                if let newValue, let i = tabs.firstIndex(where: { $0.id == newValue }) {
+                    focusedTabId = tabs[i].id
+                } else {
+                    focusedTabId = nil
+                }
+            })
+        }
+    }
+}
+
+// MARK: - Window configuration (hide title, optional empty toolbar for rounded shape)
+private struct WindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            if let window = nsView.window {
+                window.titleVisibility = .hidden
+                window.titlebarAppearsTransparent = true
+                window.title = ""
+                window.titlebarSeparatorStyle = .none
+            }
+        }
     }
 }
 

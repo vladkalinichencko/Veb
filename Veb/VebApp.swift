@@ -18,9 +18,11 @@ struct VebApp: App {
         WindowGroup {
             ContentView()
         }
-        .windowStyle(.hiddenTitleBar)
-        .windowBackgroundDragBehavior(.enabled)
+        // Adopt unified title/toolbar so toolbar sits at titlebar level
+        .windowToolbarStyle(.unified)
+        .windowStyle(.titleBar)
         .defaultAppStorage(UserDefaults.standard)
+        .windowBackgroundDragBehavior(.enabled)
         
         WindowGroup("Settings") {
             SettingsView()
@@ -45,11 +47,7 @@ struct VebApp: App {
             }
             
             CommandMenu("View") {
-                Button("Settings...") {
-                    // Open settings window
-                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-                }
-                .keyboardShortcut(",", modifiers: [.command])
+                SettingsLink()
             }
         }
     }
