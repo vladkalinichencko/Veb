@@ -7,324 +7,280 @@
 
 import SwiftUI
 import AppKit
-import ObjectiveC
-import QuartzCore
-
-// Associated key for storing the right-click monitor on the window
-private var kRightClickMonitorKey: UInt8 = 0
 
 struct TabData: Identifiable, Equatable {
-	let id = UUID()
-	var title: String
-	var url: String
+    let id = UUID()
+    var title: String
+    var url: String
 }
 
 struct ContentView: View {
-	@State private var tabs: [TabData] = [TabData(title: "Yandex", url: "https://ya.ru")]
+	@State private var tabs: [TabData] = [TabData(title: "Veb", url: "https://ya.ru")]
 	@State private var currentIndex: Int = 0
+	@State private var isBarVisible: Bool = false
+	@State private var hideWork: DispatchWorkItem? = nil
 
-	// Listen for toolbar plus tapped
-	init() {
-		NotificationCenter.default.addObserver(forName: NSNotification.Name("VebAddTab"), object: nil, queue: .main) { _ in
-			// noop here; handled in onReceive below (avoid mutating @State in init)
-		}
-	}
+    var body: some View {
+		ZStack(alignment: .bottom) {
+			// Web content
+			CEFWebView(urlString: tabs[currentIndex].url)
+                    .ignoresSafeArea()
 
-	var body: some View {
-		ZStack {
-			// Web content fills entire window; show current tab
-			if tabs.indices.contains(currentIndex) {
-				CEFWebView(urlString: tabs[currentIndex].url)
-					.ignoresSafeArea()
-			} else {
-				Color.clear.ignoresSafeArea()
-			}
-		}
-		.background(TitlebarAccessory {
-			TabStripView(tabs: $tabs, currentIndex: $currentIndex)
-		})
-		.onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("VebAddTab"))) { _ in
-			addNewTab()
-		}
-		.background(WindowConfigurator())
-	}
-
-	private func addNewTab() {
-		let new = TabData(title: "New Tab", url: "https://ya.ru")
-		tabs.append(new)
-		currentIndex = tabs.count - 1
-	}
-}
-
-// MARK: - Titlebar accessory: host SwiftUI TabStrip inside NSTitlebarAccessoryViewController
-private struct TitlebarAccessory<Content: View>: NSViewRepresentable {
-	let content: () -> Content
-
-	final class Coordinator {
-		var accessory: NSTitlebarAccessoryViewController?
-		var hosting: TitlebarHostingView?
-	}
-
-	func makeCoordinator() -> Coordinator { Coordinator() }
-	func makeNSView(context: Context) -> NSView { NSView() }
-
-	func updateNSView(_ nsView: NSView, context: Context) {
-		DispatchQueue.main.async {
-			guard let window = nsView.window else { return }
-
-			let anyView = AnyView(content())
-			if let hosting = context.coordinator.hosting {
-				hosting.rootView = anyView
-				hosting.needsLayout = true
-			} else {
-				let hosting = TitlebarHostingView(rootView: anyView)
-				hosting.translatesAutoresizingMaskIntoConstraints = false
-				let accessory = NSTitlebarAccessoryViewController()
-				accessory.view = hosting
-				accessory.layoutAttribute = .top
-				context.coordinator.accessory = accessory
-				context.coordinator.hosting = hosting
-				window.addTitlebarAccessoryViewController(accessory)
-				hosting.heightAnchor.constraint(equalToConstant: 56).isActive = true
-				if let sv = hosting.superview {
-					hosting.leadingAnchor.constraint(equalTo: sv.leadingAnchor).isActive = true
-					hosting.trailingAnchor.constraint(equalTo: sv.trailingAnchor).isActive = true
-					hosting.topAnchor.constraint(equalTo: sv.topAnchor).isActive = true
-					hosting.bottomAnchor.constraint(equalTo: sv.bottomAnchor).isActive = true
-				}
-				// Start hidden until hovered
-				hosting.setHidden(true, animated: false)
-			}
-		}
-	}
-}
-
-// MARK: - Window configuration with proper NSToolbar and right-click monitor limited to titlebar
-private struct WindowConfigurator: NSViewRepresentable {
-	func makeNSView(context: Context) -> NSView { NSView() }
-	func updateNSView(_ nsView: NSView, context: Context) {
-		DispatchQueue.main.async {
-			guard let window = nsView.window else { return }
-
-			// Configure window appearance
-			window.titleVisibility = .hidden
-			window.titlebarAppearsTransparent = true
-			window.title = ""
-			window.titlebarSeparatorStyle = .none
-			window.toolbarStyle = .unified
-			window.styleMask.insert(.fullSizeContentView)
-			window.isMovableByWindowBackground = true
-
-			// Make window background transparent to let toolbar blend
-			window.isOpaque = false
-			window.backgroundColor = NSColor.clear
-
-			// Create and configure toolbar if needed
-			if window.toolbar == nil {
-				let tb = NSToolbar(identifier: NSToolbar.Identifier("Veb.Toolbar"))
-				tb.displayMode = .iconOnly
-				tb.sizeMode = .regular
-				tb.allowsUserCustomization = false
-				tb.autosavesConfiguration = false
-				tb.delegate = ToolbarHolder.shared
-				window.toolbar = tb
-			}
-
-			// Ensure toolbar settings are enforced and visible
-			if let tb = window.toolbar {
-				tb.allowsUserCustomization = false
-				tb.autosavesConfiguration = false
-				window.toolbar?.isVisible = true
-			}
-
-			// Install local monitor that only swallows right-clicks inside the titlebar area
-			if objc_getAssociatedObject(window, &kRightClickMonitorKey) == nil {
-				let monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .otherMouseDown]) { event in
-					guard let w = event.window else { return event }
-					// Only act on our window
-					if w !== window { return event }
-					// Determine titlebar view frame
-					if let tbView = window.standardWindowButton(.closeButton)?.superview?.superview {
-						let p = event.locationInWindow
-						// tbView.frame is in window coordinates' superview; compare using its frame
-						if tbView.frame.contains(p) {
-							// Swallow right-clicks in titlebar/toolbar area only
-							return nil
+			// Invisible hover strip at bottom that controls bar visibility
+			Rectangle()
+				.fill(Color.clear)
+				.contentShape(Rectangle())
+				.frame(height: 72)
+				.onHover { over in
+					if over {
+						hideWork?.cancel()
+						withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { isBarVisible = true }
+            } else {
+						hideWork?.cancel()
+						let w = DispatchWorkItem {
+							withAnimation(.easeOut(duration: 0.22)) { isBarVisible = false }
 						}
-					}
-					return event
-				}
-				if let monitor = monitor {
-					objc_setAssociatedObject(window, &kRightClickMonitorKey, monitor, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-					// Remove monitor when window closes
-					NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
-						if let m = objc_getAssociatedObject(window, &kRightClickMonitorKey) {
-							NSEvent.removeMonitor(m)
-							objc_setAssociatedObject(window, &kRightClickMonitorKey, nil, .OBJC_ASSOCIATION_ASSIGN)
-						}
+						hideWork = w
+						DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: w)
 					}
 				}
-			}
+
+			// Bottom bar
+			BottomBarView(tabs: $tabs, currentIndex: $currentIndex, isVisible: isBarVisible)
+				.padding(.bottom, safeAreaBottom())
+				.animation(.easeOut(duration: 0.22), value: isBarVisible)
 		}
+		.overlay(alignment: .top) {
+			ToolbarHoverController()
+				.frame(height: 36)
+		}
+	}
+
+	private func safeAreaBottom() -> CGFloat {
+		// small helper to avoid overlap with dock areas
+		if let window = NSApplication.shared.windows.first {
+			return window.contentLayoutRect.minY
+		}
+		return 0
 	}
 }
 
-private final class ToolbarHolder { static let shared = ToolbarDelegate() }
-
-private final class ToolbarDelegate: NSObject, NSToolbarDelegate {
-	func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-		return [.flexibleSpace, NSToolbarItem.Identifier("PlusButton")]
-	}
-
-	func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-		return [.flexibleSpace, NSToolbarItem.Identifier("PlusButton")]
-	}
-
-	func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-		if itemIdentifier == NSToolbarItem.Identifier("PlusButton") {
-			let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-			// Host SwiftUI plus button; let it size naturally
-			let plusView = NSHostingView(rootView: PlusButtonView())
-			item.view = plusView
-			item.label = "Add"
-			item.toolTip = "Add new tab"
-			return item
-		}
-		return nil
-	}
-}
-
-private struct PlusButtonView: View {
-	var body: some View {
-		Button(action: { NotificationCenter.default.post(name: NSNotification.Name("VebAddTab"), object: nil) }) {
-			Image(systemName: "plus")
-				.font(.system(size: 16, weight: .semibold))
-		}
-		.buttonStyle(.borderless)
-		.controlSize(.regular)
-		.frame(width: 40, height: 40)
-		.background(.ultraThinMaterial, in: Circle())
-		.glassEffect(.regular, in: Circle())
-	}
-}
-
-// MARK: - Tab strip (simple Safari-like pills)
-private struct TabStripView: View {
+private struct BottomBarView: View {
 	@Binding var tabs: [TabData]
 	@Binding var currentIndex: Int
+	let isVisible: Bool
 
-	var body: some View {
-		ScrollView(.horizontal, showsIndicators: false) {
-			HStack(spacing: 8) {
-				ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
-					Button(action: { currentIndex = index }) {
-						HStack(spacing: 8) {
-							Image(systemName: "globe")
-							Text(tab.title)
-								.font(.system(size: 13, weight: .semibold))
-						}
-						.padding(.horizontal, 12)
-						.padding(.vertical, 8)
-						.background(
-							Group {
-								if index == currentIndex {
-									Capsule().fill(.ultraThinMaterial)
-								} else {
-									Color.clear
-								}
-							}
-						)
-						.clipShape(Capsule())
-					}
-					.buttonStyle(.plain)
-				}
-				// toolbar + button handles adding tabs
+    var body: some View {
+		HStack(spacing: 12) {
+			// left: sample traffic-lights look
+			HStack(spacing: 6) {
+				Circle().fill(Color.red.opacity(0.9)).frame(width: 12, height: 12)
+				Circle().fill(Color.yellow.opacity(0.9)).frame(width: 12, height: 12)
+				Circle().fill(Color.green.opacity(0.9)).frame(width: 12, height: 12)
 			}
-			.padding(.horizontal, 10)
+			.padding(.leading, 10)
+
+			// tabs
+                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 8) {
+					ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+						Button(action: { currentIndex = index }) {
+                                        Text(tab.title)
+								.font(.system(size: 13, weight: .semibold))
+								.padding(.horizontal, 12)
+								.padding(.vertical, 8)
+								.background(
+									Group {
+										if index == currentIndex {
+											Capsule().fill(.ultraThinMaterial)
+										} else {
+											Color.clear
+										}
+									}
+								)
+								.clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+					}
+				}
+			}
+
+			Spacer()
+
+			// plus button
+			Button(action: addTab) {
+				Image(systemName: "plus")
+					.font(.system(size: 16, weight: .semibold))
+			}
+			.buttonStyle(.plain)
+			.frame(width: 40, height: 40)
+			.background(.ultraThinMaterial, in: Circle())
+			.glassEffect(.regular, in: Circle())
+			.padding(.trailing, 12)
 		}
-		.frame(height: 44)
+		.padding(.horizontal, 8)
+		.padding(.vertical, 10)
+		.background(
+			RoundedRectangle(cornerRadius: 14, style: .continuous)
+				.fill(.ultraThinMaterial)
+		)
+		.padding(.horizontal, 12)
+		.offset(y: isVisible ? 0 : 80)
+		.opacity(isVisible ? 1 : 0)
 	}
 
-	private func addNewTab() {
-		let new = TabData(title: "New Tab", url: "https://ya.ru")
+	private func addTab() {
+		let new = TabData(title: "New tab", url: "https://ya.ru")
 		tabs.append(new)
 		currentIndex = tabs.count - 1
-	}
-}
-
-// Titlebar hosting view that can auto-hide and intercept right-clicks for the titlebar area
-private final class TitlebarHostingView: NSHostingView<AnyView> {
-    private var trackingArea: NSTrackingArea?
-    private var isHiddenState: Bool = false
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        setupTracking()
-        wantsLayer = true
-        layer?.masksToBounds = false
     }
-
-    func setupTracking() {
-        if let ta = trackingArea {
-            removeTrackingArea(ta)
-        }
-        let opts: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
-        trackingArea = NSTrackingArea(rect: bounds, options: opts, owner: self, userInfo: nil)
-        if let ta = trackingArea {
-            addTrackingArea(ta)
-        }
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        setHidden(false, animated: true)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        setHidden(true, animated: true)
-    }
-
-    func setHidden(_ hidden: Bool, animated: Bool) {
-        guard hidden != isHiddenState else { return }
-        isHiddenState = hidden
-        let targetY: CGFloat = hidden ? -bounds.height : 0
-        if animated {
-            let duration: CFTimeInterval = 0.22
-            if let lay = layer {
-                // Animate translation.y
-                let transAnim = CABasicAnimation(keyPath: "transform.translation.y")
-                transAnim.toValue = targetY
-                transAnim.duration = duration
-                transAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                // Animate opacity
-                let alphaAnim = CABasicAnimation(keyPath: "opacity")
-                alphaAnim.toValue = hidden ? 0.0 : 1.0
-                alphaAnim.duration = duration
-                alphaAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-
-                CATransaction.begin()
-                CATransaction.setAnimationDuration(duration)
-                lay.add(transAnim, forKey: "transformY")
-                lay.add(alphaAnim, forKey: "opacityAnim")
-                // Update model layer
-                lay.setAffineTransform(CGAffineTransform(translationX: 0, y: targetY))
-                lay.opacity = hidden ? 0.0 : 1.0
-                CATransaction.commit()
-            } else {
-                NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = duration
-                    self.alphaValue = hidden ? 0.0 : 1.0
-                }, completionHandler: nil)
-            }
-        } else {
-            layer?.setAffineTransform(CGAffineTransform(translationX: 0, y: targetY))
-            alphaValue = hidden ? 0.0 : 1.0
-        }
-    }
-
-    override func menu(for event: NSEvent) -> NSMenu? { nil }
-    override func rightMouseDown(with event: NSEvent) { /* swallow */ }
 }
 
 #Preview {
-	ContentView()
+    ContentView()
+}
+
+// Minimal AppKit controller that attaches an NSToolbar and hides/shows it and the traffic lights on hover
+private struct ToolbarHoverController: NSViewRepresentable {
+	func makeNSView(context: Context) -> NSView {
+		let view = HoverView()
+		view.wantsLayer = true
+		view.layer?.backgroundColor = NSColor.clear.cgColor
+		return view
+	}
+
+	func updateNSView(_ nsView: NSView, context: Context) {}
+
+	private final class HoverView: NSView {
+		private var tracking: NSTrackingArea?
+		private var titlebarTracking: NSTrackingArea?
+		private var didAttachToolbar = false
+		private var rightClickMonitors: [Any] = []
+		private var hideWork: DispatchWorkItem?
+
+		override func viewDidMoveToWindow() {
+			super.viewDidMoveToWindow()
+			attachToolbarIfNeeded()
+		}
+
+		private func attachToolbarIfNeeded() {
+			guard let window = self.window, didAttachToolbar == false else { return }
+			didAttachToolbar = true
+
+			if window.toolbar == nil {
+				let tb = NSToolbar(identifier: "SystemToolbar")
+				tb.allowsUserCustomization = false
+				tb.autosavesConfiguration = false
+				tb.displayMode = .iconOnly
+				tb.sizeMode = .regular
+				window.toolbarStyle = .unified
+				window.toolbar = tb
+			}
+			window.titleVisibility = .hidden
+			window.titlebarAppearsTransparent = true
+			window.titlebarSeparatorStyle = .none
+			window.toolbar?.isVisible = true
+
+			// Intercept right-clicks only in the titlebar/toolbar region to suppress customization menu
+			let monitor1 = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .rightMouseUp, .rightMouseDragged]) { [weak self, weak window] event in
+				guard let self = self, let win = window else { return event }
+				let loc = event.locationInWindow
+				if self.point(loc, isInTitlebarOf: win) {
+					return nil // swallow context menu in titlebar
+				}
+				return event
+			}
+			if let m = monitor1 { rightClickMonitors.append(m) }
+		}
+
+		override func updateTrackingAreas() {
+			super.updateTrackingAreas()
+			if let t = tracking { removeTrackingArea(t) }
+			let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+			let t = NSTrackingArea(rect: self.bounds, options: options, owner: self, userInfo: nil)
+			self.addTrackingArea(t)
+			self.tracking = t
+
+			// Also track the real titlebar/toolbar view so hovering over it keeps chrome visible
+			if let tb = titlebarTracking, let titlebar = titlebarView(in: self.window) {
+				titlebar.removeTrackingArea(tb)
+				titlebarTracking = nil
+			}
+			if let titlebar = titlebarView(in: self.window) {
+				let tr = NSTrackingArea(rect: titlebar.bounds, options: options, owner: self, userInfo: nil)
+				titlebar.addTrackingArea(tr)
+				titlebarTracking = tr
+			}
+		}
+
+		override func mouseEntered(with event: NSEvent) {
+			super.mouseEntered(with: event)
+			hideWork?.cancel()
+			setChromeVisible(true)
+		}
+
+		override func mouseExited(with event: NSEvent) {
+			super.mouseExited(with: event)
+			hideWork?.cancel()
+			let w = DispatchWorkItem { [weak self] in
+				guard let self = self, let win = self.window else { return }
+				let loc = win.mouseLocationOutsideOfEventStream
+				if self.point(loc, isInTitlebarOf: win) == false, self.point(loc, isInSelf: self) == false {
+					self.setChromeVisible(false)
+				}
+			}
+			hideWork = w
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: w)
+		}
+
+		private func titlebarView(in window: NSWindow?) -> NSView? {
+			guard let window = window else { return nil }
+			return window.standardWindowButton(.closeButton)?.superview
+		}
+
+		private func point(_ pointInWindow: NSPoint, isInTitlebarOf window: NSWindow) -> Bool {
+			guard let titlebar = titlebarView(in: window) else { return false }
+			let p = titlebar.convert(pointInWindow, from: nil)
+			return titlebar.bounds.contains(p)
+		}
+
+		private func point(_ pointInWindow: NSPoint, isInSelf view: NSView) -> Bool {
+			let p = view.convert(pointInWindow, from: nil)
+			return view.bounds.contains(p)
+		}
+
+		deinit {
+			for m in rightClickMonitors { NSEvent.removeMonitor(m) }
+		}
+
+		private func setChromeVisible(_ visible: Bool) {
+			guard let window = self.window else { return }
+			NSAnimationContext.runAnimationGroup({ ctx in
+				ctx.duration = 0.22
+				// Fade the entire titlebar (toolbar background) in/out
+				if let titlebar = titlebarView(in: window) {
+					titlebar.animator().alphaValue = visible ? 1 : 0
+				}
+				if let close = window.standardWindowButton(.closeButton) {
+					close.animator().alphaValue = visible ? 1 : 0
+				}
+				if let mini = window.standardWindowButton(.miniaturizeButton) {
+					mini.animator().alphaValue = visible ? 1 : 0
+				}
+				if let zoom = window.standardWindowButton(.zoomButton) {
+					zoom.animator().alphaValue = visible ? 1 : 0
+				}
+			}, completionHandler: {
+				if let close = window.standardWindowButton(.closeButton) {
+					close.isHidden = !visible
+				}
+				if let mini = window.standardWindowButton(.miniaturizeButton) {
+					mini.isHidden = !visible
+				}
+				if let zoom = window.standardWindowButton(.zoomButton) {
+					zoom.isHidden = !visible
+				}
+			})
+		}
+	}
 }
