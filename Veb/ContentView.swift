@@ -8,6 +8,38 @@
 import SwiftUI
 import AppKit
 
+private func hideWindowTitle(_ window: NSWindow?) {
+	guard let window = window else { return }
+	window.titleVisibility = .hidden
+	window.title = ""
+}
+
+private enum ChromeMetrics {
+	static let verticalContentInset: CGFloat = 12
+	static let elementShrink: CGFloat = 4
+	static let interItemSpacing: CGFloat = 12
+	static let toolbarRightInset: CGFloat = 8
+	static let toolbarLeftInsetAfterTraffic: CGFloat = 8
+	static let tabCapsuleBaseWidth: CGFloat = 60
+	static let centerOverlayBaseWidth: CGFloat = 240
+	static let hoverHideDelay: TimeInterval = 0.18
+	static let animationDuration: TimeInterval = 0.22
+	static let hideOffsetExtra: CGFloat = 16
+	static let edgeAppearOffset: CGFloat = 10
+	static var springAnimation: Animation { .spring(response: 0.36, dampingFraction: 0.6) }
+	// Hard-coded hover bar height to match unified NSToolbar appearance
+	static let hoverBarHeight: CGFloat = 52
+	// Extra left padding for top overlay to clear traffic lights
+	static let topLeftTrafficPadding: CGFloat = 96
+	// Gradient extension above/below the bar for prominent overlay
+	static let gradientExtraHeight: CGFloat = 28
+	// Blur radius to animate on the hoverbar itself
+	static let hoverBlurRadius: CGFloat = 8
+	// Tab typography and padding
+	static let tabFontSize: CGFloat = 16
+	static let tabInnerHorizontalPadding: CGFloat = 10
+}
+
 struct TabData: Identifiable, Equatable {
     let id = UUID()
     var title: String
@@ -19,128 +51,201 @@ struct ContentView: View {
 	@State private var currentIndex: Int = 0
 	@State private var isBarVisible: Bool = false
 	@State private var hideWork: DispatchWorkItem? = nil
+	@AppStorage("barPosition") private var barPosition: String = "bottom" // "top" or "bottom"
+
+	@Environment(\.colorScheme) private var colorScheme
+
+	private func updateWindowBackground() {
+		guard let window = NSApplication.shared.windows.first else { return }
+		// Use a simple explicit background so the initial empty webview doesn't show white on dark mode
+		if colorScheme == .dark {
+			window.backgroundColor = NSColor.black
+			window.isOpaque = false
+		} else {
+			window.backgroundColor = NSColor.white
+			window.isOpaque = true
+		}
+		// Also ensure contentView has matching clear background so overlays draw correctly
+		window.contentView?.wantsLayer = true
+		window.contentView?.layer?.backgroundColor = window.backgroundColor?.cgColor
+	}
 
     var body: some View {
 		ZStack(alignment: .bottom) {
 			// Web content
 			CEFWebView(urlString: tabs[currentIndex].url)
-                    .ignoresSafeArea()
-
-			// Invisible hover strip at bottom that controls bar visibility
-			Rectangle()
-				.fill(Color.clear)
-				.contentShape(Rectangle())
-				.frame(height: 72)
-				.onHover { over in
-					if over {
-						hideWork?.cancel()
-						withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { isBarVisible = true }
-            } else {
-						hideWork?.cancel()
-						let w = DispatchWorkItem {
-							withAnimation(.easeOut(duration: 0.22)) { isBarVisible = false }
-						}
-						hideWork = w
-						DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: w)
-					}
-				}
-
-			// Bottom bar
-			BottomBarView(tabs: $tabs, currentIndex: $currentIndex, isVisible: isBarVisible)
-				.padding(.bottom, safeAreaBottom())
-				.animation(.easeOut(duration: 0.22), value: isBarVisible)
+                .ignoresSafeArea()
 		}
 		.overlay(alignment: .top) {
-			ToolbarHoverController()
-				.frame(height: 36)
+			ZStack(alignment: .top) {
+				ToolbarHoverController()
+					.frame(height: ChromeMetrics.hoverBarHeight)
+			if barPosition == "top" {
+					HoverBarOverlay(position: .top, barHeight: ChromeMetrics.hoverBarHeight, isVisible: $isBarVisible, onPlus: addNewTab)
+						.ignoresSafeArea(.all, edges: .top)
+				}
+			}
 		}
+		.toolbarBackground(.hidden, for: .windowToolbar)
+		.onReceive(NotificationCenter.default.publisher(for: .TopBarPlusTapped)) { _ in
+			addNewTab()
+			ensureHiddenTitle()
+		}
+		.onAppear {
+			ensureHiddenTitle()
+			updateWindowBackground()
+		}
+		.onChange(of: barPosition) { _, _ in ensureHiddenTitle() }
+		.onChange(of: colorScheme) { _, _ in updateWindowBackground() }
+		.overlay(alignment: .bottom) {
+			if barPosition == "bottom" {
+				HoverBarOverlay(position: .bottom, barHeight: ChromeMetrics.hoverBarHeight, isVisible: $isBarVisible, onPlus: addNewTab)
+					.ignoresSafeArea(.all, edges: .bottom)
+			}
+		}
+    }
+
+    private func addNewTab() {
+		let new = TabData(title: "New tab", url: "https://ya.ru")
+        tabs.append(new)
+		currentIndex = tabs.count - 1
+		ensureHiddenTitle()
 	}
 
-	private func safeAreaBottom() -> CGFloat {
-		// small helper to avoid overlap with dock areas
+	private func ensureHiddenTitle() {
 		if let window = NSApplication.shared.windows.first {
-			return window.contentLayoutRect.minY
+			window.titleVisibility = .hidden
+			window.title = ""
 		}
-		return 0
 	}
 }
 
-private struct BottomBarView: View {
-	@Binding var tabs: [TabData]
-	@Binding var currentIndex: Int
-	let isVisible: Bool
+// MARK: - SwiftUI Tab Bar Content
+private struct TabBarChrome: View {
+	let barHeight: CGFloat
+	let onPlus: (() -> Void)?
 
-    var body: some View {
-		HStack(spacing: 12) {
-			// left: sample traffic-lights look
-			HStack(spacing: 6) {
-				Circle().fill(Color.red.opacity(0.9)).frame(width: 12, height: 12)
-				Circle().fill(Color.yellow.opacity(0.9)).frame(width: 12, height: 12)
-				Circle().fill(Color.green.opacity(0.9)).frame(width: 12, height: 12)
-			}
-			.padding(.leading, 10)
+	var contentHeight: CGFloat { max(0, barHeight - ChromeMetrics.verticalContentInset) }
+	var elementHeight: CGFloat { max(0, contentHeight - ChromeMetrics.elementShrink) }
 
-			// tabs
-                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 8) {
-					ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
-						Button(action: { currentIndex = index }) {
-                                        Text(tab.title)
-								.font(.system(size: 13, weight: .semibold))
-								.padding(.horizontal, 12)
-								.padding(.vertical, 8)
-								.background(
-									Group {
-										if index == currentIndex {
-											Capsule().fill(.ultraThinMaterial)
-										} else {
-											Color.clear
-										}
-									}
-								)
-								.clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
+	var body: some View {
+		HStack(spacing: ChromeMetrics.interItemSpacing) {
+			// Scroll area fills all remaining width up to the plus button
+			ZStack {
+				ScrollView(.horizontal, showsIndicators: false) {
+					HStack(spacing: ChromeMetrics.interItemSpacing) {
+						// Ten sample text tabs
+						ForEach(0..<40, id: \.self) { idx in
+							ZStack {
+								Text("Tab \(idx + 1)")
+									.font(.system(size: ChromeMetrics.tabFontSize, weight: .semibold))
+									.foregroundStyle(.primary)
+							}
+							.frame(height: elementHeight)
+							.padding(.horizontal, ChromeMetrics.tabInnerHorizontalPadding)
+							.contentShape(Rectangle())
+						}
 					}
 				}
+				.background(Color.clear)
+				.frame(height: contentHeight)
+
+				// Center capsule overlay above the scroll view
+				Capsule()
+					.fill(Color.clear)
+					.frame(width: ChromeMetrics.centerOverlayBaseWidth - ChromeMetrics.elementShrink, height: elementHeight)
+					.glassEffect(.clear.interactive(), in: Capsule())
+					.zIndex(1)
+					.allowsHitTesting(false)
 			}
+			.frame(maxWidth: .infinity)
 
-			Spacer()
-
-			// plus button
-			Button(action: addTab) {
+			// Plus button (circle), slightly smaller than the full content height
+			Button(action: { onPlus?() ?? NotificationCenter.default.post(name: .TopBarPlusTapped, object: nil) }) {
 				Image(systemName: "plus")
 					.font(.system(size: 16, weight: .semibold))
 			}
 			.buttonStyle(.plain)
-			.frame(width: 40, height: 40)
-			.background(.ultraThinMaterial, in: Circle())
-			.glassEffect(.regular, in: Circle())
-			.padding(.trailing, 12)
+			.frame(width: elementHeight, height: elementHeight)
+			.background(Color.clear, in: Circle())
+			.glassEffect(.clear.interactive(), in: Circle())
 		}
-		.padding(.horizontal, 8)
-		.padding(.vertical, 10)
-		.background(
-			RoundedRectangle(cornerRadius: 14, style: .continuous)
-				.fill(.ultraThinMaterial)
-		)
-		.padding(.horizontal, 12)
-		.offset(y: isVisible ? 0 : 80)
-		.opacity(isVisible ? 1 : 0)
+		.frame(height: barHeight)
+	}
+}
+
+private extension Notification.Name {
+	static let TopBarPlusTapped = Notification.Name("TopBarPlusTapped")
+}
+
+private enum HoverPosition { case top, bottom }
+
+private struct HoverBarOverlay: View {
+	let position: HoverPosition
+	let barHeight: CGFloat
+	@Binding var isVisible: Bool
+	let onPlus: () -> Void
+
+	var edgeOffset: CGFloat { ChromeMetrics.edgeAppearOffset }
+	var appearAnimation: Animation { ChromeMetrics.springAnimation }
+
+	@Environment(\.colorScheme) private var colorScheme
+
+	private var overlayColor: Color {
+		switch colorScheme {
+		case .dark: return Color.black
+		default: return Color.white
+		}
 	}
 
-	private func addTab() {
-		let new = TabData(title: "New tab", url: "https://ya.ru")
-		tabs.append(new)
-		currentIndex = tabs.count - 1
-    }
+	private var gradientHeight: CGFloat { barHeight + ChromeMetrics.gradientExtraHeight }
+
+	var body: some View {
+		ZStack(alignment: position == .top ? .top : .bottom) {
+			// Hover tracker using SwiftUI onHover (covers the extended gradient area)
+			Rectangle()
+				.fill(Color.clear)
+				.frame(height: barHeight + ChromeMetrics.gradientExtraHeight)
+				.onHover { hovering in
+					if hovering {
+						withAnimation(appearAnimation) { isVisible = true }
+					} else {
+						withAnimation(appearAnimation) { isVisible = false }
+					}
+				}
+
+			// Prominent gradient overlay (theme-aware) extended above/below the bar
+			LinearGradient(
+				colors: [overlayColor, overlayColor.opacity(0.0)],
+				startPoint: position == .top ? .top : .bottom,
+				endPoint: position == .top ? .bottom : .top
+			)
+				.frame(height: gradientHeight)
+				.offset(y: position == .top ? -ChromeMetrics.gradientExtraHeight/2 : ChromeMetrics.gradientExtraHeight/2)
+				.opacity(isVisible && shouldShow ? 1 : 0)
+				.animation(appearAnimation, value: isVisible)
+				.allowsHitTesting(false)
+
+			// The actual chrome content
+			if shouldShow {
+				TabBarChrome(barHeight: barHeight, onPlus: onPlus)
+					.padding(.leading, position == .top ? ChromeMetrics.topLeftTrafficPadding : 0)
+					.padding(.trailing, ChromeMetrics.toolbarRightInset)
+					.frame(height: barHeight)
+					.blur(radius: isVisible ? 0 : ChromeMetrics.hoverBlurRadius)
+					.opacity(isVisible ? 1 : 0)
+					.offset(y: isVisible ? 0 : (position == .top ? -edgeOffset : edgeOffset))
+					.animation(appearAnimation, value: isVisible)
+			}
+		}
+		.frame(height: barHeight + ChromeMetrics.gradientExtraHeight)
+		.allowsHitTesting(true)
+	}
+
+	// Always show when mounted; parent decides which overlay to mount
+	private var shouldShow: Bool { true }
 }
 
-#Preview {
-    ContentView()
-}
-
-// Minimal AppKit controller that attaches an NSToolbar and hides/shows it and the traffic lights on hover
 private struct ToolbarHoverController: NSViewRepresentable {
 	func makeNSView(context: Context) -> NSView {
 		let view = HoverView()
@@ -152,15 +257,15 @@ private struct ToolbarHoverController: NSViewRepresentable {
 	func updateNSView(_ nsView: NSView, context: Context) {}
 
 	private final class HoverView: NSView {
-		private var tracking: NSTrackingArea?
-		private var titlebarTracking: NSTrackingArea?
 		private var didAttachToolbar = false
+		private var titlebarTracking: NSTrackingArea?
 		private var rightClickMonitors: [Any] = []
 		private var hideWork: DispatchWorkItem?
 
 		override func viewDidMoveToWindow() {
 			super.viewDidMoveToWindow()
 			attachToolbarIfNeeded()
+			installTrackingIfNeeded()
 		}
 
 		private func attachToolbarIfNeeded() {
@@ -176,61 +281,70 @@ private struct ToolbarHoverController: NSViewRepresentable {
 				window.toolbarStyle = .unified
 				window.toolbar = tb
 			}
+
+			window.styleMask.insert(.fullSizeContentView)
+			window.isMovableByWindowBackground = true
 			window.titleVisibility = .hidden
+			window.title = ""
 			window.titlebarAppearsTransparent = true
 			window.titlebarSeparatorStyle = .none
 			window.toolbar?.isVisible = true
 
-			// Intercept right-clicks only in the titlebar/toolbar region to suppress customization menu
-			let monitor1 = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .rightMouseUp, .rightMouseDragged]) { [weak self, weak window] event in
+			let monitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .rightMouseUp, .rightMouseDragged]) { [weak self, weak window] event in
 				guard let self = self, let win = window else { return event }
 				let loc = event.locationInWindow
-				if self.point(loc, isInTitlebarOf: win) {
-					return nil // swallow context menu in titlebar
-				}
+				if self.point(loc, isInTitlebarOf: win) { return nil }
 				return event
 			}
-			if let m = monitor1 { rightClickMonitors.append(m) }
+			if let m = monitor { rightClickMonitors.append(m) }
+		}
+
+		private func installTrackingIfNeeded() {
+			guard let titlebar = titlebarView(in: self.window) else { return }
+			if let tb = titlebarTracking { titlebar.removeTrackingArea(tb) }
+			let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
+			let tr = NSTrackingArea(rect: titlebar.bounds, options: options, owner: self, userInfo: nil)
+			titlebar.addTrackingArea(tr)
+			titlebarTracking = tr
 		}
 
 		override func updateTrackingAreas() {
 			super.updateTrackingAreas()
-			if let t = tracking { removeTrackingArea(t) }
-			let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
-			let t = NSTrackingArea(rect: self.bounds, options: options, owner: self, userInfo: nil)
-			self.addTrackingArea(t)
-			self.tracking = t
-
-			// Also track the real titlebar/toolbar view so hovering over it keeps chrome visible
-			if let tb = titlebarTracking, let titlebar = titlebarView(in: self.window) {
-				titlebar.removeTrackingArea(tb)
-				titlebarTracking = nil
-			}
-			if let titlebar = titlebarView(in: self.window) {
-				let tr = NSTrackingArea(rect: titlebar.bounds, options: options, owner: self, userInfo: nil)
-				titlebar.addTrackingArea(tr)
-				titlebarTracking = tr
-			}
+			installTrackingIfNeeded()
 		}
 
 		override func mouseEntered(with event: NSEvent) {
 			super.mouseEntered(with: event)
 			hideWork?.cancel()
-			setChromeVisible(true)
+			setTrafficLightsVisible(true)
 		}
 
 		override func mouseExited(with event: NSEvent) {
 			super.mouseExited(with: event)
 			hideWork?.cancel()
-			let w = DispatchWorkItem { [weak self] in
-				guard let self = self, let win = self.window else { return }
-				let loc = win.mouseLocationOutsideOfEventStream
-				if self.point(loc, isInTitlebarOf: win) == false, self.point(loc, isInSelf: self) == false {
-					self.setChromeVisible(false)
-				}
+			setTrafficLightsVisible(false)
+		}
+
+		private func setTrafficLightsVisible(_ visible: Bool) {
+			guard let window = self.window else { return }
+			// Ensure title stays hidden
+			hideWindowTitle(window)
+			// Apply visibility immediately without animating alpha
+			if let close = window.standardWindowButton(.closeButton) {
+				close.alphaValue = visible ? 1 : 0
+				close.isHidden = !visible
 			}
-			hideWork = w
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: w)
+			if let mini = window.standardWindowButton(.miniaturizeButton) {
+				mini.alphaValue = visible ? 1 : 0
+				mini.isHidden = !visible
+			}
+			if let zoom = window.standardWindowButton(.zoomButton) {
+				zoom.alphaValue = visible ? 1 : 0
+				zoom.isHidden = !visible
+			}
+			// Re-assert title state defensively
+			window.titleVisibility = .hidden
+			window.title = ""
 		}
 
 		private func titlebarView(in window: NSWindow?) -> NSView? {
@@ -244,43 +358,8 @@ private struct ToolbarHoverController: NSViewRepresentable {
 			return titlebar.bounds.contains(p)
 		}
 
-		private func point(_ pointInWindow: NSPoint, isInSelf view: NSView) -> Bool {
-			let p = view.convert(pointInWindow, from: nil)
-			return view.bounds.contains(p)
-		}
-
 		deinit {
 			for m in rightClickMonitors { NSEvent.removeMonitor(m) }
-		}
-
-		private func setChromeVisible(_ visible: Bool) {
-			guard let window = self.window else { return }
-			NSAnimationContext.runAnimationGroup({ ctx in
-				ctx.duration = 0.22
-				// Fade the entire titlebar (toolbar background) in/out
-				if let titlebar = titlebarView(in: window) {
-					titlebar.animator().alphaValue = visible ? 1 : 0
-				}
-				if let close = window.standardWindowButton(.closeButton) {
-					close.animator().alphaValue = visible ? 1 : 0
-				}
-				if let mini = window.standardWindowButton(.miniaturizeButton) {
-					mini.animator().alphaValue = visible ? 1 : 0
-				}
-				if let zoom = window.standardWindowButton(.zoomButton) {
-					zoom.animator().alphaValue = visible ? 1 : 0
-				}
-			}, completionHandler: {
-				if let close = window.standardWindowButton(.closeButton) {
-					close.isHidden = !visible
-				}
-				if let mini = window.standardWindowButton(.miniaturizeButton) {
-					mini.isHidden = !visible
-				}
-				if let zoom = window.standardWindowButton(.zoomButton) {
-					zoom.isHidden = !visible
-				}
-			})
 		}
 	}
 }
