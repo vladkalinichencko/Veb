@@ -40,13 +40,20 @@
 
 // Implement CEF client in C++ (not Objective‑C). This allows returning CefRefPtr<...>
 @class CEFContainerView;
-class SimpleClient : public CefClient, public CefLifeSpanHandler, public CefRequestHandler, public CefContextMenuHandler {
+class SimpleClient : public CefClient,
+                     public CefLifeSpanHandler,
+                     public CefRequestHandler,
+                     public CefContextMenuHandler,
+                     public CefDisplayHandler,
+                     public CefLoadHandler {
 public:
     explicit SimpleClient(CEFContainerView* owner) : owner_(owner) {}
 
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
     CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
+    CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
+    CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
 
     // CefLifeSpanHandler
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override;
@@ -54,11 +61,30 @@ public:
 
     // CefRequestHandler
     bool OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefRequest> request, bool user_gesture, bool is_redirect) override;
+    bool OnBeforePopup(CefRefPtr<CefBrowser> browser,
+                       CefRefPtr<CefFrame> frame,
+                       int popup_id,
+                       const CefString& target_url,
+                       const CefString& target_frame_name,
+                       CefLifeSpanHandler::WindowOpenDisposition target_disposition,
+                       bool user_gesture,
+                       const CefPopupFeatures& popupFeatures,
+                       CefWindowInfo& windowInfo,
+                       CefRefPtr<CefClient>& client,
+                       CefBrowserSettings& settings,
+                       CefRefPtr<CefDictionaryValue>& extra_info,
+                       bool* no_javascript_access) override;
 
     // CefContextMenuHandler
     void OnBeforeContextMenu(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefContextMenuParams> params, CefRefPtr<CefMenuModel> model) override;
 
     bool OnContextMenuCommand(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefContextMenuParams> params, int command_id, EventFlags event_flags) override;
+
+    // CefDisplayHandler
+    void OnLoadingProgressChange(CefRefPtr<CefBrowser> browser, double progress) override;
+
+    // CefLoadHandler
+    void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool isLoading, bool canGoBack, bool canGoForward) override;
 
 private:
     CEFContainerView* owner_ = nullptr; // not retained
@@ -412,6 +438,14 @@ void CEFEnsureInitialized(void) {
 - (void)createBrowserIfNeededWithURL:(NSString *)urlString {
     if (_browser) { return; }
     CefBrowserSettings browser_settings;
+    // Theme-aware initial background to avoid white flash before first paint
+    BOOL isDark = NO;
+    if (@available(macOS 10.14, *)) {
+        NSAppearance *appr = NSApp.effectiveAppearance;
+        NSString *name = appr.name;
+        if ([name containsString:@"Dark"]) { isDark = YES; }
+    }
+    browser_settings.background_color = CefColorSetARGB(255, isDark ? 0 : 255, isDark ? 0 : 255, isDark ? 0 : 255);
 
     CefWindowInfo window_info;
     CefRect bounds(0, 0, (int)NSWidth(self.bounds), (int)NSHeight(self.bounds));
@@ -560,6 +594,19 @@ void CEFEnsureInitialized(void) {
     }
 }
 
+// MARK: - Private progress/state updates (called from SimpleClient on main thread)
+- (void)_updateLoadingProgress:(NSNumber *)value {
+    double progress = value.doubleValue;
+    NSDictionary *userInfo = @{ @"progress": @(progress) };
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"CEFLoadingProgressChanged" object:self userInfo:userInfo];
+}
+
+- (void)_updateIsLoading:(NSNumber *)value {
+    BOOL loading = value.boolValue;
+    NSDictionary *userInfo = @{ @"isLoading": @(loading) };
+    [[NSNotificationCenter defaultCenter] postNotificationName:@"CEFLoadingStateChanged" object:self userInfo:userInfo];
+}
+
 @end
 
 // MARK: - SimpleClient (CEF callbacks)
@@ -588,6 +635,31 @@ bool SimpleClient::OnBeforeBrowse(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFr
     return false;
 }
 
+bool SimpleClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
+                                 CefRefPtr<CefFrame> frame,
+                                 int /*popup_id*/,
+                                 const CefString& target_url,
+                                 const CefString& /*target_frame_name*/,
+                                 CefLifeSpanHandler::WindowOpenDisposition /*target_disposition*/,
+                                 bool /*user_gesture*/,
+                                 const CefPopupFeatures& /*popupFeatures*/,
+                                 CefWindowInfo& /*windowInfo*/,
+                                 CefRefPtr<CefClient>& /*client*/,
+                                 CefBrowserSettings& /*settings*/,
+                                 CefRefPtr<CefDictionaryValue>& /*extra_info*/,
+                                 bool* /*no_javascript_access*/) {
+    // Intercept popup attempts (window.open, target=_blank, etc.) and forward to Swift via NSNotification.
+    // This prevents new OS windows and allows SwiftUI to create a new tab instead.
+    const std::string url = target_url.ToString();
+    if (!url.empty()) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSDictionary *userInfo = @{ @"url": [NSString stringWithUTF8String:url.c_str()] };
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"CEFNewTabRequested" object:nil userInfo:userInfo];
+        });
+    }
+    return true; // Cancel the popup creation in CEF; the Swift side will open a new tab.
+}
+
 void SimpleClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefContextMenuParams> params, CefRefPtr<CefMenuModel> model) {
     // Clear the entire context menu to disable CEF's default menu.
     // We'll handle context menu in SwiftUI instead.
@@ -612,4 +684,25 @@ bool SimpleClient::OnContextMenuCommand(CefRefPtr<CefBrowser> browser, CefRefPtr
     }
     // Let default handling occur for other commands
     return false;
+}
+
+// Progress updates 0..1 from Chromium
+void SimpleClient::OnLoadingProgressChange(CefRefPtr<CefBrowser> /*browser*/, double progress) {
+    if (!owner_) { return; }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Private selector to broadcast progress to Swift layer
+        if ([owner_ respondsToSelector:@selector(_updateLoadingProgress:)]) {
+            [owner_ performSelector:@selector(_updateLoadingProgress:) withObject:@(progress)];
+        }
+    });
+}
+
+void SimpleClient::OnLoadingStateChange(CefRefPtr<CefBrowser> /*browser*/, bool isLoading, bool /*canGoBack*/, bool /*canGoForward*/) {
+    if (!owner_) { return; }
+    BOOL loading = isLoading ? YES : NO;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([owner_ respondsToSelector:@selector(_updateIsLoading:)]) {
+            [owner_ performSelector:@selector(_updateIsLoading:) withObject:@(loading)];
+        }
+    });
 }

@@ -18,11 +18,11 @@ struct VebApp: App {
         WindowGroup {
             ContentView()
         }
-        // Adopt unified title/toolbar so toolbar sits at titlebar level
-        .windowToolbarStyle(.unified)
-        .windowStyle(.titleBar)
-        .defaultAppStorage(UserDefaults.standard)
+        // Suppress native title completely and use full-size content view
+        .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.enabled)
+        .defaultAppStorage(UserDefaults.standard)
+        .commandsRemoved()
         
         WindowGroup("Settings") {
             SettingsView()

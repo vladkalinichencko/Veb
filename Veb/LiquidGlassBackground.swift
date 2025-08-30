@@ -83,8 +83,6 @@ public struct LiquidGlassBackground<Content: View>: NSViewRepresentable {
         f(object, sel, value)
     }
 
-
-
     public func makeNSView(context: Context) -> NSView {
         // `NSGlassEffectView` is private. Look it up dynamically to avoid compile‑time coupling.
         if let glassType = NSClassFromString("NSGlassEffectView") as? NSView.Type {
