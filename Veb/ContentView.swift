@@ -143,8 +143,9 @@ fileprivate struct TabBarItemView: View {
 struct ContentView: View {
 	@State private var tabs: [TabData] = [TabData(title: "Veb", url: "https://ya.ru")]
 	@State private var currentIndex: Int = 0
-	@State private var isBarVisible: Bool = false
 	@AppStorage("barPosition") private var barPosition: String = "top" // "top" or "bottom"
+	@State private var topHoverActive: Bool = false
+	@State private var bottomHoverActive: Bool = false
 
 	@State private var pageProgress: Double = 0 // Track overall page loading progress
 	@State private var pageIsLoading: Bool = false // Track overall page loading state
@@ -188,14 +189,14 @@ struct ContentView: View {
 		}
 		.overlay(alignment: .top) {
 			ZStack(alignment: .top) {
-				TitlebarHoverTracker(isVisible: $isBarVisible)
+				TitlebarHoverTracker(isVisible: $topHoverActive)
 					.frame(height: ChromeMetrics.hoverBarHeight)
 					.allowsHitTesting(false)
 				if barPosition == "top" {
-					HoverBarOverlay(
+					HoverBarContainer(
 						position: .top,
 						barHeight: ChromeMetrics.hoverBarHeight,
-						isVisible: $isBarVisible,
+						isVisible: $topHoverActive,
 						tabs: tabs,
 						currentIndex: currentIndex,
 						onSelect: { idx in currentIndex = idx },
@@ -208,13 +209,39 @@ struct ContentView: View {
 				}
 			}
 		}
+		.overlay(alignment: .bottom) {
+			ZStack(alignment: .bottom) {
+				if barPosition == "bottom" {
+					BottomHoverTracker(barHeight: ChromeMetrics.hoverBarHeight, isVisible: $bottomHoverActive)
+						.frame(height: ChromeMetrics.hoverBarHeight)
+						.allowsHitTesting(false)
+					HoverBarContainer(
+						position: .bottom,
+						barHeight: ChromeMetrics.hoverBarHeight,
+						isVisible: $bottomHoverActive,
+						tabs: tabs,
+						currentIndex: currentIndex,
+						onSelect: { idx in currentIndex = idx },
+						onClose: { idx in closeTab(at: idx) },
+						onPlus: { addNewTab() },
+						pageProgress: $pageProgress,
+						pageIsLoading: $pageIsLoading
+					)
+					.ignoresSafeArea(.all, edges: .bottom)
+				}
+			}
+		}
 		.toolbarBackground(.hidden, for: .windowToolbar)
 
 		.onAppear {
 			ensureHiddenTitle()
 			updateWindowBackground()
+			updateTrafficLightsVisibilityForCurrentMode()
 		}
-		.onChange(of: barPosition) { _, _ in ensureHiddenTitle() }
+		.onChange(of: barPosition) { _, _ in
+			ensureHiddenTitle()
+			updateTrafficLightsVisibilityForCurrentMode()
+		}
 		.onChange(of: colorScheme) { _, _ in updateWindowBackground() }
 		.onChange(of: pageProgress) { _, newValue in
 			if tabs.indices.contains(currentIndex) {
@@ -237,6 +264,22 @@ struct ContentView: View {
         tabs.insert(new, at: insertIndex)
 		currentIndex = insertIndex
 		ensureHiddenTitle()
+	}
+
+	private func updateTrafficLightsVisibilityForCurrentMode() {
+		guard let window = NSApplication.shared.windows.first else { return }
+		let trafficLightButtons = [
+			window.standardWindowButton(.closeButton),
+			window.standardWindowButton(.miniaturizeButton),
+			window.standardWindowButton(.zoomButton)
+		].compactMap { $0 }
+		// Hide in both modes by default; top mode hover tracker shows them when hovering.
+		let shouldBeVisible = false
+		trafficLightButtons.forEach { btn in
+			btn.alphaValue = shouldBeVisible ? 1.0 : 0.0
+			btn.isHidden = false
+			btn.isEnabled = true
+		}
 	}
 
 	private func closeTab(at index: Int) {
@@ -420,7 +463,7 @@ private struct TitlebarHoverTracker: NSViewRepresentable {
 			super.viewDidMoveToWindow()
 			installTracking()
 			observeWindowResize()
-			apply(hovering: false) // Initial state: hidden
+			updateHoverStateForCurrentMouseLocation()
 		}
 		
 		override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -433,23 +476,17 @@ private struct TitlebarHoverTracker: NSViewRepresentable {
 			if let t = tracking, let owner = trackingOwnerView { owner.removeTrackingArea(t) }
 		}
 
-		private func titlebarView(in window: NSWindow?) -> NSView? {
-			guard let window = window else { return nil }
-			return window.standardWindowButton(.closeButton)?.superview
-		}
-
 		private func installTracking() {
 			guard let window = self.window, let frameView = window.contentView?.superview else { return }
 			if let t = tracking, let owner = trackingOwnerView { owner.removeTrackingArea(t) }
 			let full = frameView.bounds
 			let rect = NSRect(x: 0, y: full.height - ChromeMetrics.hoverBarHeight, width: full.width, height: ChromeMetrics.hoverBarHeight)
-			// Use .activeInKeyWindow instead of .activeAlways to allow button interaction
-			let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInKeyWindow]
+			let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow]
 			let tr = NSTrackingArea(rect: rect, options: options, owner: self, userInfo: nil)
 			frameView.addTrackingArea(tr)
 			tracking = tr
 			trackingOwnerView = frameView
-			// No initial apply, as it will be handled by mouseEntered/Exited
+			updateHoverStateForCurrentMouseLocation()
 		}
 		
 		private func observeWindowResize() {
@@ -458,6 +495,19 @@ private struct TitlebarHoverTracker: NSViewRepresentable {
 			resizeObserver = nc.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
 				self?.installTracking()
 			}
+			// Also observe entering/exiting fullscreen to re-install tracking and recompute hover state
+			let willEnter = NSWindow.willEnterFullScreenNotification
+			let willExit = NSWindow.willExitFullScreenNotification
+			let didEnter = NSWindow.didEnterFullScreenNotification
+			let didExit = NSWindow.didExitFullScreenNotification
+			[nc.addObserver(forName: willEnter, object: window, queue: .main) { [weak self] _ in self?.installTracking() },
+			 nc.addObserver(forName: willExit, object: window, queue: .main) { [weak self] _ in self?.installTracking() },
+			 nc.addObserver(forName: didEnter, object: window, queue: .main) { [weak self] _ in self?.installTracking() },
+			 nc.addObserver(forName: didExit, object: window, queue: .main) { [weak self] _ in self?.installTracking() }]
+			.forEach { obs in
+				// Chain observers into one token if desired; for simplicity, we rely on window deallocation cleanup
+				_ = obs
+			}
 		}
 		
 		private func removeWindowResizeObserver() {
@@ -465,19 +515,13 @@ private struct TitlebarHoverTracker: NSViewRepresentable {
 			resizeObserver = nil
 		}
 
-		override func mouseEntered(with event: NSEvent) {
-			visibilityHandler?(true)
-			apply(hovering: true)
-		}
+		override func mouseEntered(with event: NSEvent) { setHover(true) }
+		override func mouseExited(with event: NSEvent) { setHover(false) }
+		override func mouseMoved(with event: NSEvent) { updateHoverStateForCurrentMouseLocation() }
 
-		override func mouseExited(with event: NSEvent) {
-			visibilityHandler?(false)
-			apply(hovering: false)
-		}
-
-		private func apply(hovering: Bool) {
+		private func setHover(_ hovering: Bool) {
 			guard let window = self.window else { return }
-			
+			let shouldShow = window.styleMask.contains(.fullScreen) || hovering
 			let trafficLightButtons = [
 				window.standardWindowButton(.closeButton),
 				window.standardWindowButton(.miniaturizeButton),
@@ -485,22 +529,102 @@ private struct TitlebarHoverTracker: NSViewRepresentable {
 			].compactMap { $0 }
 
 			trafficLightButtons.forEach { btn in
-				btn.alphaValue = hovering ? 1.0 : 0.0
-				// Always keep buttons enabled and not hidden so they can receive clicks even when transparent
+				btn.alphaValue = shouldShow ? 1.0 : 0.0
 				btn.isHidden = false
 				btn.isEnabled = true
 			}
-
-			// Vertical alignment from the very top of the window frame
-			if let frameView = window.contentView?.superview, let tb = titlebarView(in: window) {
-				let desiredCenterYFromTop = ChromeMetrics.hoverBarHeight / 2
-				let desiredCenterY = frameView.bounds.height - desiredCenterYFromTop
-				var f = tb.frame
-				f.origin.y = desiredCenterY - f.size.height / 2
-				tb.setFrameOrigin(NSPoint(x: f.origin.x, y: f.origin.y))
-			}
 			hideWindowTitle(window)
+			visibilityHandler?(shouldShow)
 		}
+
+		private func updateHoverStateForCurrentMouseLocation() {
+			guard let window = self.window, let frameView = window.contentView?.superview else { return }
+			if window.styleMask.contains(.fullScreen) {
+				setHover(true)
+				return
+			}
+			let mouseInWindow = window.mouseLocationOutsideOfEventStream
+			let full = frameView.bounds
+			let topRect = NSRect(x: 0, y: full.height - ChromeMetrics.hoverBarHeight, width: full.width, height: ChromeMetrics.hoverBarHeight)
+			setHover(topRect.contains(mouseInWindow))
+		}
+	}
+}
+
+// MARK: - Bottom hover tracker (stable NSTrackingArea at window bottom)
+private struct BottomHoverTracker: NSViewRepresentable {
+	let barHeight: CGFloat
+	@Binding var isVisible: Bool
+
+	func makeNSView(context: Context) -> NSView {
+		let v = TrackerView(barHeight: barHeight)
+		v.visibilityHandler = { hovering in
+			DispatchQueue.main.async { self.isVisible = hovering }
+		}
+		return v
+	}
+
+	func updateNSView(_ nsView: NSView, context: Context) {
+		if let tv = nsView as? TrackerView { tv.barHeight = barHeight; tv.installTracking() }
+	}
+
+	final class TrackerView: NSView {
+		var barHeight: CGFloat
+		var visibilityHandler: ((Bool) -> Void)?
+		private var tracking: NSTrackingArea?
+		private weak var trackingOwnerView: NSView?
+		private var resizeObserver: NSObjectProtocol?
+
+		init(barHeight: CGFloat) {
+			self.barHeight = barHeight
+			super.init(frame: .zero)
+		}
+
+		required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+		override func viewDidMoveToWindow() {
+			super.viewDidMoveToWindow()
+			installTracking()
+			observeWindowResize()
+		}
+
+		override func viewWillMove(toWindow newWindow: NSWindow?) {
+			super.viewWillMove(toWindow: newWindow)
+			removeWindowResizeObserver()
+		}
+
+		deinit {
+			removeWindowResizeObserver()
+			if let t = tracking, let owner = trackingOwnerView { owner.removeTrackingArea(t) }
+		}
+
+		func installTracking() {
+			guard let window = self.window, let frameView = window.contentView?.superview else { return }
+			if let t = tracking, let owner = trackingOwnerView { owner.removeTrackingArea(t) }
+			let full = frameView.bounds
+			let rect = NSRect(x: 0, y: 0, width: full.width, height: max(0, barHeight))
+			let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInKeyWindow]
+			let tr = NSTrackingArea(rect: rect, options: options, owner: self, userInfo: nil)
+			frameView.addTrackingArea(tr)
+			tracking = tr
+			trackingOwnerView = frameView
+		}
+
+		private func observeWindowResize() {
+			guard let window = self.window else { return }
+			let nc = NotificationCenter.default
+			resizeObserver = nc.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+				self?.installTracking()
+			}
+		}
+
+		private func removeWindowResizeObserver() {
+			if let obs = resizeObserver { NotificationCenter.default.removeObserver(obs) }
+			resizeObserver = nil
+		}
+
+		override func mouseEntered(with event: NSEvent) { visibilityHandler?(true) }
+		override func mouseExited(with event: NSEvent) { visibilityHandler?(false) }
 	}
 }
 
@@ -552,21 +676,26 @@ private struct HoverBarOverlay: View {
 
 			// The actual chrome content
 			if shouldShow {
-				TabBarChrome(
-					tabs: tabs,
-					currentIndex: currentIndex,
-					onSelect: onSelect,
-					onClose: onClose,
-					barHeight: barHeight,
-					onPlus: onPlus
-				)
-					.padding(.leading, position == .top ? ChromeMetrics.topLeftTrafficPadding : 0)
-					.padding(.trailing, ChromeMetrics.toolbarRightInset)
-					.frame(height: barHeight)
-					.blur(radius: isVisible ? 0 : ChromeMetrics.hoverBlurRadius)
-					.opacity(isVisible ? 1 : 0)
-					.offset(y: isVisible ? 0 : (position == .top ? -edgeOffset : edgeOffset))
-					.animation(appearAnimation, value: isVisible)
+				GeometryReader { proxy in
+					let leftInset: CGFloat = position == .top ? ChromeMetrics.topLeftTrafficPadding : 0
+					let rightInset: CGFloat = ChromeMetrics.toolbarRightInset
+					let availableWidth: CGFloat = max(0, proxy.size.width - leftInset - rightInset)
+					TabBarChrome(
+						tabs: tabs,
+						currentIndex: currentIndex,
+						onSelect: onSelect,
+						onClose: onClose,
+						barHeight: barHeight,
+						onPlus: onPlus
+					)
+						.frame(width: availableWidth, height: barHeight)
+						.position(x: leftInset + availableWidth / 2, y: barHeight / 2)
+						.blur(radius: isVisible ? 0 : ChromeMetrics.hoverBlurRadius)
+						.opacity(isVisible ? 1 : 0)
+						.offset(y: isVisible ? 0 : (position == .top ? -edgeOffset : edgeOffset))
+						.animation(appearAnimation, value: isVisible)
+				}
+				.frame(height: barHeight)
 			}
 		}
 		.frame(height: barHeight + ChromeMetrics.gradientExtraHeight)
@@ -574,4 +703,33 @@ private struct HoverBarOverlay: View {
 
 	// Always show when mounted; parent decides which overlay to mount
 	private var shouldShow: Bool { true }
+}
+
+// MARK: - Unified hover bar container (top uses AppKit tracker; bottom uses SwiftUI hover)
+private struct HoverBarContainer: View {
+	let position: HoverPosition
+	let barHeight: CGFloat
+	@Binding var isVisible: Bool
+	let tabs: [TabData]
+	let currentIndex: Int
+	let onSelect: (Int) -> Void
+	let onClose: (Int) -> Void
+	let onPlus: () -> Void
+	@Binding var pageProgress: Double
+	@Binding var pageIsLoading: Bool
+
+	var body: some View {
+		HoverBarOverlay(
+			position: position,
+			barHeight: barHeight,
+			isVisible: $isVisible,
+			tabs: tabs,
+			currentIndex: currentIndex,
+			onSelect: onSelect,
+			onClose: onClose,
+			onPlus: onPlus,
+			pageProgress: $pageProgress,
+			pageIsLoading: $pageIsLoading
+		)
+	}
 }
