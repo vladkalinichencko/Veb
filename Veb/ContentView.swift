@@ -83,13 +83,13 @@ final class TabsViewModel: ObservableObject {
 		self.pageIsLoading = false
 	}
 
-	func addNewTab(urlString: String? = nil) {
+	func addNewTab(urlString: String? = nil, activate: Bool = true) {
 		let url = urlString ?? "https://ya.ru"
 		let title = readableTitle(for: url)
 		let new = TabData(title: title, url: url, isLoading: true, progress: 0.0)
 		let insertIndex = min(currentIndex + 1, tabs.count)
 		tabs.insert(new, at: insertIndex)
-		currentIndex = insertIndex
+		if activate { currentIndex = insertIndex }
 	}
 
 	func closeTab(at index: Int) {
@@ -320,13 +320,29 @@ struct ContentView: View {
 
     var body: some View {
 		ZStack(alignment: .bottom) {
-			CEFWebView(
-				urlString: vm.tabs[vm.currentIndex].url,
-				externalProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
-				externalIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 })
-			)
-                .ignoresSafeArea()
-                .id("cef-view-\(vm.currentIndex)")
+			ForEach(Array(vm.tabs.enumerated()), id: \.element.id) { idx, tab in
+				CEFWebView(
+					urlString: tab.url,
+					externalProgress: Binding(
+						get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].progress : 0.0 },
+						set: { v in
+							if vm.tabs.indices.contains(idx) { vm.tabs[idx].progress = v }
+							if idx == vm.currentIndex { vm.pageProgress = v }
+						}
+					),
+					externalIsLoading: Binding(
+						get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].isLoading : false },
+						set: { v in
+							if vm.tabs.indices.contains(idx) { vm.tabs[idx].isLoading = v }
+							if idx == vm.currentIndex { vm.pageIsLoading = v }
+						}
+					)
+				)
+                    .ignoresSafeArea()
+                    .id("cef-view-\(tab.id)")
+					.opacity(idx == vm.currentIndex ? 1 : 0)
+					.allowsHitTesting(idx == vm.currentIndex)
+			}
 		}
 		.overlay(alignment: .top) {
 			if vm.pageIsLoading || vm.pageProgress < 1.0 {
@@ -392,14 +408,17 @@ struct ContentView: View {
 			updateTrafficLightsVisibilityForCurrentMode()
 		}
 		.onChange(of: colorScheme) { _, _ in updateWindowBackground() }
-		.onChange(of: vm.pageProgress) { _, newValue in
-			if vm.tabs.indices.contains(vm.currentIndex) {
-				vm.tabs[vm.currentIndex].progress = newValue
+		.onChange(of: vm.currentIndex) { _, newIndex in
+			if vm.tabs.indices.contains(newIndex) {
+				vm.pageProgress = vm.tabs[newIndex].progress
+				vm.pageIsLoading = vm.tabs[newIndex].isLoading
 			}
 		}
-		.onChange(of: vm.pageIsLoading) { _, newValue in
-			if vm.tabs.indices.contains(vm.currentIndex) {
-				vm.tabs[vm.currentIndex].isLoading = newValue
+		.onReceive(NotificationCenter.default.publisher(for: Notification.Name("CEFNewTabRequested"))) { note in
+			if let userInfo = note.userInfo as? [String: Any] {
+				let url = (userInfo["url"] as? String) ?? "https://ya.ru"
+				let activate = (userInfo["activate"] as? NSNumber)?.boolValue ?? true
+				vm.addNewTab(urlString: url, activate: activate)
 			}
 		}
     }

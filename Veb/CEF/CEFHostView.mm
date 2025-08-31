@@ -640,7 +640,7 @@ bool SimpleClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
                                  int /*popup_id*/,
                                  const CefString& target_url,
                                  const CefString& /*target_frame_name*/,
-                                 CefLifeSpanHandler::WindowOpenDisposition /*target_disposition*/,
+                                 CefLifeSpanHandler::WindowOpenDisposition target_disposition,
                                  bool /*user_gesture*/,
                                  const CefPopupFeatures& /*popupFeatures*/,
                                  CefWindowInfo& /*windowInfo*/,
@@ -652,8 +652,11 @@ bool SimpleClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
     // This prevents new OS windows and allows SwiftUI to create a new tab instead.
     const std::string url = target_url.ToString();
     if (!url.empty()) {
+        // Determine foreground/background based on disposition
+        // Treat explicit background as background; most other new-window/new-tab intents become foreground
+        const bool make_active = (target_disposition != CEF_WOD_NEW_BACKGROUND_TAB);
         dispatch_async(dispatch_get_main_queue(), ^{
-            NSDictionary *userInfo = @{ @"url": [NSString stringWithUTF8String:url.c_str()] };
+            NSDictionary *userInfo = @{ @"url": [NSString stringWithUTF8String:url.c_str()], @"activate": @(make_active) };
             [[NSNotificationCenter defaultCenter] postNotificationName:@"CEFNewTabRequested" object:nil userInfo:userInfo];
         });
     }
