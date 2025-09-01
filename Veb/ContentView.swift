@@ -6,7 +6,6 @@
 //
 
 import SwiftUI
-import AppKit
 import Combine
 
 private func hideWindowTitle(_ window: NSWindow?) {
@@ -15,7 +14,7 @@ private func hideWindowTitle(_ window: NSWindow?) {
 	window.title = ""
 }
 
-  private enum ChromeMetrics {
+private enum ChromeMetrics {
 	static let verticalContentInset: CGFloat = 8
 	static let elementShrink: CGFloat = 4
 	static let interItemSpacing: CGFloat = 16
@@ -23,12 +22,12 @@ private func hideWindowTitle(_ window: NSWindow?) {
 	static let toolbarLeftInsetAfterTraffic: CGFloat = 8
 	static let tabCapsuleBaseWidth: CGFloat = 60
 	static let centerOverlayBaseWidth: CGFloat = 240
-	static let hoverHideDelay: TimeInterval = 0.18
-	static let animationDuration: TimeInterval = 0.22
+	static let hoverHideDelay: TimeInterval = 0.1
+	static let animationDuration: TimeInterval = 0.3
 	static let hideOffsetExtra: CGFloat = 16
 	static let edgeAppearOffset: CGFloat = 10
 	static let topOffset: CGFloat = 8 // Сдвиг вниз для верхней позиции
-	static let bottomOffset: CGFloat = 4 // Сдвиг вниз для нижней позиции (опустить таб-бар на 4px)
+	static let bottomOffset: CGFloat = -2 // Сдвиг вниз для нижней позиции (опустить таб-бар на 4px)
 	static var springAnimation: Animation { .spring(response: 0.36, dampingFraction: 0.6) }
 	// Очень крутая пружина для агрессивного снапа к ближайшей вкладке
 	static var snapSpring: Animation { .spring(response: 0.12, dampingFraction: 0.98) }
@@ -384,7 +383,7 @@ fileprivate struct TabBarItemView: View {
 
 struct ContentView: View {
 	@StateObject private var vm = TabsViewModel()
-	@AppStorage("barPosition") private var barPosition: String = "top" // top or bottom
+	@AppStorage("barPosition") private var barPosition: String = "bottom" // top or bottom
 
 	@Environment(\.colorScheme) private var colorScheme
 
@@ -580,6 +579,8 @@ private struct TabBar: View {
 	@State private var firstTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var lastTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var tabWidthById: [UUID: CGFloat] = [:]
+	@State private var tabCenterXById: [UUID: CGFloat] = [:] // Отслеживаем позицию центра каждой вкладки
+	@State private var scrollViewCenterX: CGFloat = 0 // Позиция центра scroll view
 	@State private var editingURL: String = ""
 	@FocusState private var isURLEditorFocused: Bool
 
@@ -611,10 +612,9 @@ private struct TabBar: View {
 								isURLEditorFocused = false
 							}
 						}
-						withAnimation(ChromeMetrics.snapSpring) {
-							onSelect(idx)
-							scrollSelection = tab.id
-						}
+						// Don't use animation here to prevent conflicts with scroll position
+						onSelect(idx)
+						scrollSelection = tab.id
 					}
 				},
 				onClose: { onClose(idx) },
@@ -639,10 +639,43 @@ private struct TabBar: View {
 							if idx == 0 { firstTabWidthMeasured = newW }
 							if idx == tabs.count - 1 { lastTabWidthMeasured = newW }
 						}
+						.onChange(of: g.frame(in: .global).midX) { _, newCenter in
+							// Отслеживаем глобальную позицию центра вкладки
+							tabCenterXById[tab.id] = newCenter
+							// Определяем активную вкладку на основе близости к центру
+							updateActiveTabFromPositions()
+						}
 				}
 			)
 		}
 		.scrollTargetLayout()
+	}
+
+	// Функция для определения активной вкладки по позициям
+	private func updateActiveTabFromPositions() {
+		guard !tabs.isEmpty else { return }
+
+		var nearestIndex = 0
+		var minDistance = CGFloat.greatestFiniteMagnitude
+
+		// Проходим по всем вкладкам и ищем ближайшую к центру ScrollView
+		for (index, tab) in tabs.enumerated() {
+			let tabCenter = tabCenterXById[tab.id] ?? 0
+			let distance = abs(tabCenter - scrollViewCenterX)
+
+			if distance < minDistance {
+				minDistance = distance
+				nearestIndex = index
+			}
+		}
+
+		// Обновляем активную вкладку только если она изменилась
+		let nearestTabId = tabs[nearestIndex].id
+		if scrollSelection != nearestTabId {
+			// Обновляем SwiftUI состояние
+			scrollSelection = nearestTabId
+			onSelect(nearestIndex)
+		}
 	}
 
 	// Разбиваем сложную иерархию на отдельный билдер, чтобы ускорить типизацию
@@ -689,25 +722,39 @@ private struct TabBar: View {
 		let currentTabId = tabs.indices.contains(currentIndex) ? tabs[currentIndex].id : nil
 		let effectiveTabId = scrollSelection ?? currentTabId
 		let effectiveTabWidth = (effectiveTabId.flatMap { tabWidthById[$0] }) ?? ChromeMetrics.tabMinWidth
-		let scrollViewWidth = width - elementHeight - ChromeMetrics.interItemSpacing - ChromeMetrics.toolbarLeftInsetAfterTraffic
-		// Используем ширину ScrollView для расчета inset (как было в предыдущем коммите)
-		let tabInset = max(0, (scrollViewWidth / 2) - (effectiveTabWidth / 2) - ChromeMetrics.interItemSpacing - ChromeMetrics.tabInnerHorizontalPadding)
 
-		ScrollView(.horizontal, showsIndicators: false) {
-			HStack(spacing: ChromeMetrics.interItemSpacing) {
-				tabItems()
+		GeometryReader { geometry in
+			let scrollViewWidth = geometry.size.width
+			let tabInset = max(0, scrollViewWidth / 2 - effectiveTabWidth / 2)
+
+			ScrollView(.horizontal, showsIndicators: false) {
+				VStack(spacing: 0) {
+					HStack(spacing: ChromeMetrics.interItemSpacing) {
+						tabItems()
+					}
+					.padding(.horizontal, tabInset)
+				}
 			}
-			.padding(.horizontal, tabInset)
+			.padding(.top, 14) // Выравниваем ScrollView с капсулой и кнопкой плюс
+			.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+			.scrollIndicators(.hidden, axes: .vertical)
+			.defaultScrollAnchor(.center)
+			.scrollTargetBehavior(.viewAligned(limitBehavior: .always, anchor: .center))
+			.scrollPosition(id: $scrollSelection, anchor: .center)
+			.overlay(
+				GeometryReader { scrollGeometry in
+					Color.clear
+						.onChange(of: scrollGeometry.frame(in: .global).midX) { _, newCenter in
+							scrollViewCenterX = newCenter
+							updateActiveTabFromPositions()
+						}
+				}
+			)
+			.frame(maxWidth: .infinity)
+			.frame(height: elementHeight)
+			.opacity(isEditingURL ? 0 : 1)
+			.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
 		}
-		.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-		.scrollIndicators(.hidden, axes: .vertical)
-		.defaultScrollAnchor(.center)
-		.scrollTargetBehavior(.viewAligned(limitBehavior: .always, anchor: .center))
-		.scrollPosition(id: $scrollSelection, anchor: .center)
-		.frame(maxWidth: .infinity)
-		.frame(height: elementHeight)
-		.opacity(isEditingURL ? 0 : 1)
-		.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
 	}
 
 	@ViewBuilder
@@ -767,41 +814,40 @@ private struct TabBar: View {
 	}
 
 	var body: some View {
-		GeometryReader { proxy in
+		return GeometryReader { proxy in
 			carouselContent(width: proxy.size.width)
 		}
 		.frame(height: barHeight)
 		.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
 		.onChange(of: currentIndex) { _, new in
 			guard tabs.indices.contains(new) else { return }
-			withAnimation(ChromeMetrics.snapSpring) {
-				scrollSelection = tabs[new].id
-			}
+			scrollSelection = tabs[new].id
 		}
 		.onChange(of: tabs) { _, _ in
 			if tabs.indices.contains(currentIndex) {
-				withAnimation(ChromeMetrics.snapSpring) {
-					scrollSelection = tabs[currentIndex].id
-				}
+				scrollSelection = tabs[currentIndex].id
 			} else if let first = tabs.first {
-				withAnimation(ChromeMetrics.snapSpring) {
-					scrollSelection = first.id
-				}
+				scrollSelection = first.id
 			} else {
 				scrollSelection = nil
 			}
 		}
 		.onChange(of: scrollSelection) { _, new in
-			guard let id = new, let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+			guard let id = new, let idx = tabs.firstIndex(where: { $0.id == id }) else {
+				return
+			}
 			if idx != currentIndex {
-				withAnimation(ChromeMetrics.snapSpring) { onSelect(idx) }
+				// Remove animation to prevent conflicts with scroll position updates
+				onSelect(idx)
 			}
 		}
 		.onAppear {
 			if tabs.indices.contains(currentIndex) {
 				scrollSelection = tabs[currentIndex].id
+			} else if let first = tabs.first {
+				scrollSelection = first.id
 			} else {
-				scrollSelection = tabs.first?.id
+				scrollSelection = nil
 			}
 		}
 	}
