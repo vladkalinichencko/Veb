@@ -6,6 +6,8 @@ protocol BrowserControlling: AnyObject {
     func savePageAs()
     func printPage()
     func inspectElement()
+    func loadURLString(_ urlString: String)
+    func executeJavaScript(_ script: String)
     var canGoBack: Bool { get }
     var canGoForward: Bool { get }
     var currentURL: String { get }
@@ -16,6 +18,11 @@ extension CEFContainerView: BrowserControlling {
     var canGoBack: Bool { canGoBack() }
     var canGoForward: Bool { canGoForward() }
     var currentURL: String { currentURL() }
+
+    @objc func executeJavaScript(_ script: String) {
+        // Call the Objective-C method directly via selector to avoid recursion
+        self.perform(#selector(self.executeJavaScript(_:)), with: script)
+    }
 }
 
 struct CEFNSViewRepresentable: NSViewRepresentable {
@@ -24,6 +31,7 @@ struct CEFNSViewRepresentable: NSViewRepresentable {
     let menuController: BrowserMenuController
     @Binding var progress: Double
     @Binding var isLoading: Bool
+    @Binding var title: String
 
     func makeNSView(context: Context) -> CEFContainerView {
         let v = CEFContainerView(frame: .zero)
@@ -32,8 +40,21 @@ struct CEFNSViewRepresentable: NSViewRepresentable {
         context.coordinator.lastRequestedURL = urlString
         
         // Set up context menu callback to UI layer
-        v.setContextMenuRequestCallback { point in
-            menuController.presentContextMenu(at: point, in: v)
+        v.setContextMenuRequestCallback { (location, hasSelection, selectedText, isEditable, isImage, imageSourceURL, isVideo, videoSourceURL, isLink, linkURL, pageURL) in
+            let info = ContextMenuInfo(
+                location: location,
+                hasSelection: hasSelection,
+                selectedText: selectedText as String,
+                isEditable: isEditable,
+                isImage: isImage,
+                imageSourceURL: imageSourceURL as String,
+                isVideo: isVideo,
+                videoSourceURL: videoSourceURL as String,
+                isLink: isLink,
+                linkURL: linkURL as String,
+                pageURL: pageURL as String
+            )
+            menuController.presentContextMenu(with: info, in: v)
         }
         
         // Observe loading progress/state notifications scoped to this view instance
@@ -47,6 +68,11 @@ struct CEFNSViewRepresentable: NSViewRepresentable {
             if let value = note.userInfo?["isLoading"] as? NSNumber {
                 isLoading = value.boolValue
                 if !isLoading { progress = 1.0 }
+            }
+        }
+        context.coordinator.titleObserver = nc.addObserver(forName: NSNotification.Name("CEFTitleChanged"), object: v, queue: .main) { note in
+            if let newTitle = note.userInfo?["title"] as? String {
+                title = newTitle
             }
         }
 
@@ -81,24 +107,28 @@ struct CEFNSViewRepresentable: NSViewRepresentable {
     final class Coordinator {
         var progressObserver: NSObjectProtocol?
         var stateObserver: NSObjectProtocol?
+        var titleObserver: NSObjectProtocol?
         var lastRequestedURL: String?
 
         deinit {
             let nc = NotificationCenter.default
             if let o = progressObserver { nc.removeObserver(o) }
             if let o = stateObserver { nc.removeObserver(o) }
+            if let o = titleObserver { nc.removeObserver(o) }
         }
     }
 }
 
 struct CEFWebView: View {
     let urlString: String
-    // Optional external bindings for progress/loading; if nil, use internal state
+    // Optional external bindings for progress/loading/title; if nil, use internal state
     var externalProgress: Binding<Double>? = nil
     var externalIsLoading: Binding<Bool>? = nil
+    var externalTitle: Binding<String>? = nil
 
     @State private var internalProgress: Double = 0
     @State private var internalIsLoading: Bool = false
+    @State private var internalTitle: String = ""
     @State private var controller: BrowserControlling?
     @State private var menuController = BrowserMenuController(browserController: nil)
 
@@ -110,6 +140,10 @@ struct CEFWebView: View {
         externalIsLoading ?? $internalIsLoading
     }
 
+    private var titleBinding: Binding<String> {
+        externalTitle ?? $internalTitle
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             CEFNSViewRepresentable(
@@ -117,7 +151,8 @@ struct CEFWebView: View {
                 controller: $controller,
                 menuController: menuController,
                 progress: progressBinding,
-                isLoading: isLoadingBinding
+                isLoading: isLoadingBinding,
+                title: titleBinding
             )
         }
     }

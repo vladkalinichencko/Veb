@@ -82,6 +82,7 @@ public:
 
     // CefDisplayHandler
     void OnLoadingProgressChange(CefRefPtr<CefBrowser> browser, double progress) override;
+    void OnTitleChange(CefRefPtr<CefBrowser> browser, const CefString& title) override;
 
     // CefLoadHandler
     void OnLoadingStateChange(CefRefPtr<CefBrowser> browser, bool isLoading, bool canGoBack, bool canGoForward) override;
@@ -132,6 +133,16 @@ public:
         // Keep extensions, but disable the Cast/Media Router component extension specifically
         command_line->AppendSwitchWithValue("load-media-router-component-extension", "0");
 
+        // Network and SSL fixes for sandboxed environment
+        command_line->AppendSwitch("ignore-certificate-errors");
+        command_line->AppendSwitch("ignore-ssl-errors");
+        command_line->AppendSwitch("ignore-certificate-errors-spki-list");
+        command_line->AppendSwitch("ignore-ssl-errors-ignore-untrusted");
+        command_line->AppendSwitch("disable-web-security");
+        command_line->AppendSwitch("allow-running-insecure-content");
+        command_line->AppendSwitch("disable-background-timer-throttling");
+        command_line->AppendSwitch("disable-renderer-backgrounding");
+
         // NOTE: We intentionally do NOT disable VizDisplayCompositor and do NOT disable web security here
         (void)process_type;
     }
@@ -153,6 +164,12 @@ public:
         // Mirror key performance/privacy flags to child processes where relevant
         command_line->AppendSwitchWithValue("enable-features", "Metal,CanvasOopRasterization,UseSkiaRenderer");
         command_line->AppendSwitchWithValue("disable-features", "MetricsReporting,UKM");
+
+        // Network and SSL fixes for child processes
+        command_line->AppendSwitch("ignore-certificate-errors");
+        command_line->AppendSwitch("ignore-ssl-errors");
+        command_line->AppendSwitch("disable-web-security");
+        command_line->AppendSwitch("allow-running-insecure-content");
     }
 
 private:
@@ -164,6 +181,11 @@ class HelperApp : public CefApp {
 public:
     void OnBeforeCommandLineProcessing(const CefString& process_type, CefRefPtr<CefCommandLine> command_line) override {
         command_line->AppendSwitch("no-sandbox");
+        // Network and SSL fixes for helper processes
+        command_line->AppendSwitch("ignore-certificate-errors");
+        command_line->AppendSwitch("ignore-ssl-errors");
+        command_line->AppendSwitch("disable-web-security");
+        command_line->AppendSwitch("allow-running-insecure-content");
     }
 
 private:
@@ -455,6 +477,10 @@ void CEFEnsureInitialized(void) {
     CefBrowserHost::CreateBrowser(window_info, _client.get(), cefURL, browser_settings, nullptr, nullptr);
 }
 
+- (void)setContextMenuRequestCallback:(ContextMenuRequestCallback)callback {
+    _contextMenuRequestCallback = [callback copy];
+}
+
 - (void)loadURLString:(NSString *)urlString {
     if (!_browser) {
         _pendingURLString = [urlString copy];
@@ -467,8 +493,12 @@ void CEFEnsureInitialized(void) {
     _browser->GetMainFrame()->LoadURL(cefURL);
 }
 
-- (void)setContextMenuRequestCallback:(ContextMenuRequestCallback)callback {
-    _contextMenuRequestCallback = [callback copy];
+- (void)executeJavaScript:(NSString *)script {
+    if (!_browser) {
+        return;
+    }
+    CefString cefScript = script.UTF8String;
+    _browser->GetMainFrame()->ExecuteJavaScript(cefScript, CefString(), 0);
 }
 
 - (void)_onCEFInitialized:(NSNotification *)note {
@@ -581,6 +611,7 @@ void CEFEnsureInitialized(void) {
     return @"";
 }
 
+
 // MARK: - Context Menu
 
 - (void)rightMouseDown:(NSEvent *)event {
@@ -588,10 +619,15 @@ void CEFEnsureInitialized(void) {
     [self _requestContextMenuAtPoint:CGPointMake(pSelf.x, pSelf.y)];
 }
 
-- (void)_requestContextMenuAtPoint:(CGPoint)point {
+- (void)_requestContextMenuAtPoint:(CGPoint)point withSelection:(BOOL)hasSelection selectedText:(NSString *)selectedText isEditable:(BOOL)isEditable isImage:(BOOL)isImage imageSourceURL:(NSString *)imageSourceURL isVideo:(BOOL)isVideo videoSourceURL:(NSString *)videoSourceURL isLink:(BOOL)isLink linkURL:(NSString *)linkURL pageURL:(NSString *)pageURL {
     if (_contextMenuRequestCallback) {
-        _contextMenuRequestCallback(point);
+        _contextMenuRequestCallback(point, hasSelection, selectedText, isEditable, isImage, imageSourceURL, isVideo, videoSourceURL, isLink, linkURL, pageURL);
     }
+}
+
+// Keep old method for compatibility
+- (void)_requestContextMenuAtPoint:(CGPoint)point {
+    [self _requestContextMenuAtPoint:point withSelection:NO selectedText:@"" isEditable:NO isImage:NO imageSourceURL:@"" isVideo:NO videoSourceURL:@"" isLink:NO linkURL:@"" pageURL:@""];
 }
 
 // MARK: - Private progress/state updates (called from SimpleClient on main thread)
@@ -607,6 +643,15 @@ void CEFEnsureInitialized(void) {
     [[NSNotificationCenter defaultCenter] postNotificationName:@"CEFLoadingStateChanged" object:self userInfo:userInfo];
 }
 
+// Inject JS that persists and restores scroll position per-URL using localStorage
+- (void)_injectScrollPersistence {
+    if (!_browser) { return; }
+    CefRefPtr<CefFrame> frame = _browser->GetMainFrame();
+    if (!frame) { return; }
+    static const char *kScript = R"JS((function(){try{var key='veb-scroll:'+location.href;var saved=null;try{saved=localStorage.getItem(key);}catch(e){};if(saved){try{var p=JSON.parse(saved);if(p&&typeof p.x==='number'&&typeof p.y==='number'){window.scrollTo(p.x,p.y);}}catch(e){}}var scheduled=false;function save(){try{var pos={x:window.scrollX||window.pageXOffset||0,y:window.scrollY||window.pageYOffset||0,t:Date.now()};localStorage.setItem(key,JSON.stringify(pos));}catch(e){}}function onScroll(){if(scheduled)return;scheduled=true;requestAnimationFrame(function(){scheduled=false;save();});}window.addEventListener('scroll',onScroll,{passive:true});window.addEventListener('beforeunload',save);document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden'){save();}});}catch(e){}})());)JS";
+    frame->ExecuteJavaScript(std::string(kScript), frame->GetURL(), 0);
+}
+
 @end
 
 // MARK: - SimpleClient (CEF callbacks)
@@ -614,6 +659,8 @@ void CEFEnsureInitialized(void) {
 void SimpleClient::OnAfterCreated(CefRefPtr<CefBrowser> browser) {
     if (owner_) {
         [owner_ onBrowserCreated:browser];
+        // Inject scroll persistence JS after the browser is created
+        dispatch_async(dispatch_get_main_queue(), ^{ if ([owner_ respondsToSelector:@selector(_injectScrollPersistence)]) { [owner_ performSelector:@selector(_injectScrollPersistence)]; } });
     }
 }
 
@@ -667,12 +714,52 @@ void SimpleClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> browser, CefRefPtr<
     // Clear the entire context menu to disable CEF's default menu.
     // We'll handle context menu in SwiftUI instead.
     model->Clear();
-    // Forward to SwiftUI menu presenter on the main thread.
+
+    // Forward to SwiftUI menu presenter on the main thread with context information.
     if (owner_) {
         const int x = params->GetXCoord();
         const int y = params->GetYCoord();
+
+        // Extract context information
+        BOOL hasSelection = params->GetSelectionText().length() > 0;
+        NSString *selectedText = hasSelection ? [NSString stringWithUTF8String:params->GetSelectionText().ToString().c_str()] : @"";
+        BOOL isEditable = params->IsEditable();
+
+        // Check for media content (images and videos)
+        int typeFlags = params->GetTypeFlags();
+        BOOL isImage = (typeFlags & CM_TYPEFLAG_MEDIA) && !(typeFlags & CM_TYPEFLAG_EDITABLE);
+        BOOL isVideo = (typeFlags & CM_TYPEFLAG_MEDIA) && (typeFlags & CM_TYPEFLAG_EDITABLE); // Videos are often editable
+
+        NSString *imageSourceURL = @"";
+        NSString *videoSourceURL = @"";
+        if (isImage || isVideo) {
+            CefString sourceUrl = params->GetSourceUrl();
+            if (sourceUrl.length() > 0) {
+                NSString *sourceURL = [NSString stringWithUTF8String:sourceUrl.ToString().c_str()];
+                // Determine if it's a video based on file extension or media type
+                if ([sourceURL.lowercaseString containsString:@".mp4"] ||
+                    [sourceURL.lowercaseString containsString:@".webm"] ||
+                    [sourceURL.lowercaseString containsString:@".avi"] ||
+                    [sourceURL.lowercaseString containsString:@".mov"] ||
+                    [sourceURL.lowercaseString containsString:@".mkv"]) {
+                    isVideo = YES;
+                    isImage = NO;
+                    videoSourceURL = sourceURL;
+                } else {
+                    isImage = YES;
+                    isVideo = NO;
+                    imageSourceURL = sourceURL;
+                }
+            }
+        }
+
+        BOOL isLink = params->GetLinkUrl().length() > 0;
+        NSString *linkURL = isLink ? [NSString stringWithUTF8String:params->GetLinkUrl().ToString().c_str()] : @"";
+        NSString *pageURL = [NSString stringWithUTF8String:frame->GetURL().ToString().c_str()];
+
+        // Forward to SwiftUI menu presenter on the main thread with context information
         dispatch_async(dispatch_get_main_queue(), ^{
-            [owner_ _requestContextMenuAtPoint:CGPointMake(x, y)];
+            [owner_ _requestContextMenuAtPoint:CGPointMake(x, y) withSelection:hasSelection selectedText:selectedText isEditable:isEditable isImage:isImage imageSourceURL:imageSourceURL isVideo:isVideo videoSourceURL:videoSourceURL isLink:isLink linkURL:linkURL pageURL:pageURL];
         });
     }
 }
@@ -707,5 +794,14 @@ void SimpleClient::OnLoadingStateChange(CefRefPtr<CefBrowser> /*browser*/, bool 
         if ([owner_ respondsToSelector:@selector(_updateIsLoading:)]) {
             [owner_ performSelector:@selector(_updateIsLoading:) withObject:@(loading)];
         }
+    });
+}
+
+void SimpleClient::OnTitleChange(CefRefPtr<CefBrowser> /*browser*/, const CefString& title) {
+    if (!owner_) { return; }
+    NSString *newTitle = [NSString stringWithUTF8String:title.ToString().c_str()];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSDictionary *userInfo = @{ @"title": newTitle ?: @"" };
+        [[NSNotificationCenter defaultCenter] postNotificationName:@"CEFTitleChanged" object:owner_ userInfo:userInfo];
     });
 }

@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSMainStoryboardFile</key>
+	<string>Main</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Veb needs access to Bluetooth for Web Bluetooth API functionality in web pages.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>Veb needs access to Bluetooth peripherals for Web Bluetooth API functionality in web pages.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Veb needs access to the camera for WebRTC and media capture functionality in web pages.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Veb needs access to the microphone for WebRTC and audio capture functionality in web pages.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Veb needs access to location services for geolocation API functionality in web pages.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Veb needs access to location services when in use for geolocation API functionality in web pages.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Veb needs continuous access to location services for geolocation API functionality in web pages.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Veb needs access to calendars for web applications that require calendar functionality.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Veb needs access to contacts for web applications that require contact information.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Veb needs access to the photo library for web applications that require image uploads.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Veb needs access to reminders for web applications that require reminder functionality.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Veb needs access to speech recognition for web applications that require voice input.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Veb needs access to Apple Events for web applications that require automation functionality.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Veb needs access to the desktop folder for file operations in web applications.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Veb needs access to the documents folder for file operations in web applications.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Veb needs access to the downloads folder for file operations in web applications.</string>
+</dict>
+</plist>

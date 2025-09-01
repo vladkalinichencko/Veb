@@ -15,7 +15,7 @@ private func hideWindowTitle(_ window: NSWindow?) {
 	window.title = ""
 }
 
-private enum ChromeMetrics {
+  private enum ChromeMetrics {
 	static let verticalContentInset: CGFloat = 8
 	static let elementShrink: CGFloat = 4
 	static let interItemSpacing: CGFloat = 16
@@ -27,6 +27,8 @@ private enum ChromeMetrics {
 	static let animationDuration: TimeInterval = 0.22
 	static let hideOffsetExtra: CGFloat = 16
 	static let edgeAppearOffset: CGFloat = 10
+	static let topOffset: CGFloat = 8 // Сдвиг вниз для верхней позиции
+	static let bottomOffset: CGFloat = 4 // Сдвиг вниз для нижней позиции (опустить таб-бар на 4px)
 	static var springAnimation: Animation { .spring(response: 0.36, dampingFraction: 0.6) }
 	// Очень крутая пружина для агрессивного снапа к ближайшей вкладке
 	static var snapSpring: Animation { .spring(response: 0.12, dampingFraction: 0.98) }
@@ -63,6 +65,7 @@ struct TabData: Identifiable, Equatable {
     // Loading state for the tab (set by webview integration)
     var isLoading: Bool = false
     var progress: Double = 0.0
+    var pageTitle: String = "" // Actual title from the webpage
 }
 
 // MARK: - View model with @Published states
@@ -73,23 +76,53 @@ final class TabsViewModel: ObservableObject {
 	@Published var bottomHoverActive: Bool
 	@Published var pageProgress: Double
 	@Published var pageIsLoading: Bool
+	@Published var isEditingURL: Bool = false
+
+	private let persistTabsKey = "veb.persist.tabs.v1"
+	private let persistIndexKey = "veb.persist.index.v1"
+
+	struct PersistedTab: Codable { let title: String; let url: String; let pageTitle: String }
 
 	init() {
-		self.tabs = [TabData(title: "Veb", url: "https://ya.ru")]
+		self.tabs = [TabData(title: "Veb", url: "https://ya.ru", pageTitle: "Veb")]
 		self.currentIndex = 0
 		self.topHoverActive = false
 		self.bottomHoverActive = false
 		self.pageProgress = 0.0
 		self.pageIsLoading = false
+		restorePersistentState()
 	}
 
 	func addNewTab(urlString: String? = nil, activate: Bool = true) {
 		let url = urlString ?? "https://ya.ru"
 		let title = readableTitle(for: url)
-		let new = TabData(title: title, url: url, isLoading: true, progress: 0.0)
+		let new = TabData(title: title, url: url, isLoading: true, progress: 0.0, pageTitle: title)
 		let insertIndex = min(currentIndex + 1, tabs.count)
 		tabs.insert(new, at: insertIndex)
 		if activate { currentIndex = insertIndex }
+		isEditingURL = false // Выход из режима редактирования
+		savePersistentState()
+	}
+
+	func navigateToURL(_ urlString: String, tabIndex: Int? = nil) {
+		let index = tabIndex ?? currentIndex
+		guard tabs.indices.contains(index) else { return }
+
+		let normalizedURL = normalizeURL(urlString)
+		tabs[index].url = normalizedURL
+		tabs[index].title = readableTitle(for: normalizedURL)
+		tabs[index].isLoading = true
+		tabs[index].progress = 0.0
+		isEditingURL = false // Выход из режима редактирования
+		savePersistentState()
+	}
+
+	private func normalizeURL(_ urlString: String) -> String {
+		if urlString.contains("://") {
+			return urlString
+		} else {
+			return "https://" + urlString
+		}
 	}
 
 	func closeTab(at index: Int) {
@@ -102,12 +135,34 @@ final class TabsViewModel: ObservableObject {
 		if currentIndex >= tabs.count {
 			currentIndex = max(0, tabs.count - 1)
 		}
+		savePersistentState()
 	}
 
 	func readableTitle(for urlString: String) -> String {
 		guard let url = URL(string: urlString) else { return urlString }
 		if let titleHost = url.host, !titleHost.isEmpty { return titleHost }
 		return urlString
+	}
+
+	func savePersistentState() {
+		let encoder = JSONEncoder()
+		let payload = tabs.map { PersistedTab(title: $0.title, url: $0.url, pageTitle: $0.pageTitle) }
+		if let data = try? encoder.encode(payload) {
+			UserDefaults.standard.set(data, forKey: persistTabsKey)
+		}
+		UserDefaults.standard.set(currentIndex, forKey: persistIndexKey)
+	}
+
+	private func restorePersistentState() {
+		let defaults = UserDefaults.standard
+		if let data = defaults.data(forKey: persistTabsKey) {
+			let decoder = JSONDecoder()
+			if let restored = try? decoder.decode([PersistedTab].self, from: data), !restored.isEmpty {
+				self.tabs = restored.map { TabData(title: $0.title, url: $0.url, pageTitle: $0.pageTitle) }
+				let idx = defaults.integer(forKey: persistIndexKey)
+				if self.tabs.indices.contains(idx) { self.currentIndex = idx } else { self.currentIndex = 0 }
+			}
+		}
 	}
 }
 
@@ -265,31 +320,59 @@ fileprivate struct TabBarItemView: View {
     var isLoading: Bool = false
 
     var body: some View {
-        HStack(spacing: ChromeMetrics.tabIconLeadingSpacing) {
-            ZStack {
-                // Базовый favicon или лоадер
-                if isLoading {
-                    ProgressView()
-                        .scaleEffect(0.5)
-                        .frame(width: ChromeMetrics.tabIconSize, height: ChromeMetrics.tabIconSize)
-                } else {
-                    FaviconViewSmall(urlString: urlString)
+        ViewThatFits(in: .horizontal) {
+            // Сначала пробуем разместить текст без обрезки
+            HStack(spacing: ChromeMetrics.tabIconLeadingSpacing) {
+                Group {
+                    if isHovering {
+                        FaviconOrClose(urlString: urlString, showClose: true, action: onClose)
+                            .transition(.opacity.combined(with: .scale))
+                    } else {
+                        if isLoading {
+                            ProgressView()
+                                .scaleEffect(0.5)
+                                .frame(width: ChromeMetrics.tabIconSize, height: ChromeMetrics.tabIconSize)
+                        } else {
+                            FaviconViewSmall(urlString: urlString)
+                        }
+                    }
                 }
-                // Кнопка закрытия поверх, показывается только при ховере
-                if isHovering {
-                    FaviconOrClose(urlString: urlString, showClose: true, action: onClose)
-                        .transition(.opacity.combined(with: .scale))
-                }
-            }
+                .frame(width: ChromeMetrics.tabIconSize)
 
-            Text(text)
-                .font(.system(size: ChromeMetrics.tabFontSize, weight: isSelected ? .semibold : .regular))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .multilineTextAlignment(.center)
+                Text(text)
+                    .font(.system(size: ChromeMetrics.tabFontSize, weight: isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, ChromeMetrics.tabInnerHorizontalPadding)
+            .frame(maxWidth: ChromeMetrics.tabMaxWidth)
+
+            // Если текст слишком длинный, используем обрезку
+            HStack(spacing: ChromeMetrics.tabIconLeadingSpacing) {
+                Group {
+                    if isHovering {
+                        FaviconOrClose(urlString: urlString, showClose: true, action: onClose)
+                            .transition(.opacity.combined(with: .scale))
+                    } else {
+                        if isLoading {
+                            ProgressView()
+                                .scaleEffect(0.5)
+                                .frame(width: ChromeMetrics.tabIconSize, height: ChromeMetrics.tabIconSize)
+                        } else {
+                            FaviconViewSmall(urlString: urlString)
+                        }
+                    }
+                }
+                .frame(width: ChromeMetrics.tabIconSize)
+
+                Text(text)
+                    .font(.system(size: ChromeMetrics.tabFontSize, weight: isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, ChromeMetrics.tabInnerHorizontalPadding)
+            .frame(width: ChromeMetrics.tabMaxWidth)
         }
-        .padding(.horizontal, ChromeMetrics.tabInnerHorizontalPadding)
-        .frame(minWidth: ChromeMetrics.tabMinWidth, maxWidth: ChromeMetrics.tabMaxWidth)
+        .frame(minWidth: ChromeMetrics.tabMinWidth, maxWidth: ChromeMetrics.tabMaxWidth, alignment: .leading)
         .frame(height: height)
         .foregroundStyle(isSelected ? .primary : .secondary)
         .background(Color.clear)
@@ -301,7 +384,7 @@ fileprivate struct TabBarItemView: View {
 
 struct ContentView: View {
 	@StateObject private var vm = TabsViewModel()
-	@AppStorage("barPosition") private var barPosition: String = "top"
+	@AppStorage("barPosition") private var barPosition: String = "top" // top or bottom
 
 	@Environment(\.colorScheme) private var colorScheme
 
@@ -336,6 +419,18 @@ struct ContentView: View {
 							if vm.tabs.indices.contains(idx) { vm.tabs[idx].isLoading = v }
 							if idx == vm.currentIndex { vm.pageIsLoading = v }
 						}
+					),
+					externalTitle: Binding(
+						get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].pageTitle : "" },
+						set: { v in
+							if vm.tabs.indices.contains(idx) {
+								vm.tabs[idx].pageTitle = v
+								// Update the display title as well
+								if !v.isEmpty {
+									vm.tabs[idx].title = v
+								}
+							}
+						}
 					)
 				)
                     .ignoresSafeArea()
@@ -354,7 +449,12 @@ struct ContentView: View {
 		}
 		.overlay(alignment: .top) {
 			ZStack(alignment: .top) {
-				TopHoverTracker(isVisible: Binding(get: { vm.topHoverActive }, set: { vm.topHoverActive = $0 }))
+				TopHoverTracker(isVisible: Binding(get: { vm.topHoverActive }, set: { newValue in
+					// Блокируем изменения visibility в режиме редактирования URL
+					if !vm.isEditingURL {
+						vm.topHoverActive = newValue
+					}
+				}))
 					.frame(height: ChromeMetrics.hoverBarHeight)
 					.allowsHitTesting(false)
 				if barPosition == "top" {
@@ -366,7 +466,12 @@ struct ContentView: View {
 						currentIndex: vm.currentIndex,
 						onSelect: { idx in vm.currentIndex = idx },
 						onClose: { idx in vm.closeTab(at: idx) },
-						onPlus: { vm.addNewTab() },
+						onPlus: {
+							// Выход из режима редактирования при создании новой вкладки
+							vm.addNewTab()
+						},
+						onNavigateToURL: { url in vm.navigateToURL(url) },
+						isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
 						pageProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
 						pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 })
 					)
@@ -377,7 +482,12 @@ struct ContentView: View {
 		.overlay(alignment: .bottom) {
 			ZStack(alignment: .bottom) {
 				if barPosition == "bottom" {
-					BottomHoverTracker(barHeight: ChromeMetrics.hoverBarHeight, isVisible: Binding(get: { vm.bottomHoverActive }, set: { vm.bottomHoverActive = $0 }))
+					BottomHoverTracker(barHeight: ChromeMetrics.hoverBarHeight, isVisible: Binding(get: { vm.bottomHoverActive }, set: { newValue in
+						// Блокируем изменения visibility в режиме редактирования URL
+						if !vm.isEditingURL {
+							vm.bottomHoverActive = newValue
+						}
+					}))
 						.frame(height: ChromeMetrics.hoverBarHeight)
 						.allowsHitTesting(false)
 					HoverBarContainer(
@@ -388,7 +498,12 @@ struct ContentView: View {
 						currentIndex: vm.currentIndex,
 						onSelect: { idx in vm.currentIndex = idx },
 						onClose: { idx in vm.closeTab(at: idx) },
-						onPlus: { vm.addNewTab() },
+						onPlus: {
+							// Выход из режима редактирования при создании новой вкладки
+							vm.addNewTab()
+						},
+						onNavigateToURL: { url in vm.navigateToURL(url) },
+						isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
 						pageProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
 						pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 })
 					)
@@ -413,6 +528,10 @@ struct ContentView: View {
 				vm.pageProgress = vm.tabs[newIndex].progress
 				vm.pageIsLoading = vm.tabs[newIndex].isLoading
 			}
+			vm.savePersistentState()
+		}
+		.onChange(of: vm.tabs) { _, _ in
+			vm.savePersistentState()
 		}
 		.onReceive(NotificationCenter.default.publisher(for: Notification.Name("CEFNewTabRequested"))) { note in
 			if let userInfo = note.userInfo as? [String: Any] {
@@ -454,11 +573,15 @@ private struct TabBar: View {
 	let onClose: (Int) -> Void
 	let barHeight: CGFloat
 	let onPlus: () -> Void
+	let onNavigateToURL: (String) -> Void
+	@Binding var isEditingURL: Bool
 
 	@State private var scrollSelection: UUID?
 	@State private var firstTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var lastTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var tabWidthById: [UUID: CGFloat] = [:]
+	@State private var editingURL: String = ""
+	@FocusState private var isURLEditorFocused: Bool
 
 	var contentHeight: CGFloat { max(0, barHeight - ChromeMetrics.verticalContentInset) }
 	var elementHeight: CGFloat { max(0, contentHeight - ChromeMetrics.elementShrink) }
@@ -468,14 +591,30 @@ private struct TabBar: View {
 	private func tabItems() -> some View {
 		ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
 			TabBarItemView(
-				text: tab.title.isEmpty ? tab.url : tab.title,
+				text: tab.pageTitle.isEmpty ? (tab.title.isEmpty ? tab.url : tab.title) : tab.pageTitle,
 				urlString: tab.url,
 				isSelected: idx == currentIndex,
 				height: elementHeight,
 				onSelect: {
-					withAnimation(ChromeMetrics.snapSpring) {
-						onSelect(idx)
-						scrollSelection = tab.id
+					if idx == currentIndex && !isEditingURL {
+						// Вход в режим редактирования URL
+						editingURL = tab.url
+						withAnimation(ChromeMetrics.springAnimation) {
+							isEditingURL = true
+							isURLEditorFocused = true
+						}
+					} else {
+						// Выход из режима редактирования при выборе другой вкладки
+						if isEditingURL {
+							withAnimation(ChromeMetrics.springAnimation) {
+								isEditingURL = false
+								isURLEditorFocused = false
+							}
+						}
+						withAnimation(ChromeMetrics.snapSpring) {
+							onSelect(idx)
+							scrollSelection = tab.id
+						}
 					}
 				},
 				onClose: { onClose(idx) },
@@ -503,6 +642,7 @@ private struct TabBar: View {
 				}
 			)
 		}
+		.scrollTargetLayout()
 	}
 
 	// Разбиваем сложную иерархию на отдельный билдер, чтобы ускорить типизацию
@@ -511,45 +651,119 @@ private struct TabBar: View {
 		let currentTabId = tabs.indices.contains(currentIndex) ? tabs[currentIndex].id : nil
 		let effectiveTabId = scrollSelection ?? currentTabId
 		let effectiveTabWidth = (effectiveTabId.flatMap { tabWidthById[$0] }) ?? ChromeMetrics.tabMinWidth
-		let tabInset = max(0, (width / 2) - (effectiveTabWidth / 2) - ChromeMetrics.interItemSpacing - ChromeMetrics.tabInnerHorizontalPadding)
+		
+		// Размер ScrollView (без кнопки + и с учетом отступов)
+		let scrollViewWidth = width - elementHeight - ChromeMetrics.interItemSpacing - ChromeMetrics.toolbarLeftInsetAfterTraffic
 
 		HStack(spacing: ChromeMetrics.interItemSpacing) {
-			ScrollView(.horizontal, showsIndicators: false) {
-				HStack(spacing: ChromeMetrics.interItemSpacing) {
-					tabItems()
-				}
-				.scrollTargetLayout()
-				.padding(.horizontal, tabInset)
-			}
-			// Ограничиваем поведение скролла только горизонтальной осью
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-			.scrollIndicators(.hidden, axes: .vertical)
-			.background(alignment: .center) {
+			ZStack {
+				// Единая анимированная капсула, которая меняет размер
 				Color.clear
-					.frame(width: effectiveTabWidth, height: elementHeight)
+					.frame(
+						width: isEditingURL ? scrollViewWidth : effectiveTabWidth,
+						height: elementHeight
+					)
 					.background(Color.clear, in: Capsule())
 					.glassEffect(.clear.interactive(), in: Capsule())
+					.shadow(color: .black.opacity(ChromeMetrics.shadeOpacity), radius: ChromeMetrics.shadeBlurRadius, x: 0, y: ChromeMetrics.shadeOffset)
 					.allowsHitTesting(false)
+					.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
 					.animation(ChromeMetrics.snapSpring, value: effectiveTabWidth)
-			}
-			.defaultScrollAnchor(.center)
-			.scrollTargetBehavior(.viewAligned(limitBehavior: .always, anchor: .center))
-			.scrollPosition(id: $scrollSelection, anchor: .center)
-			.frame(maxWidth: .infinity)
-			.frame(height: elementHeight)
 
-			// Плюс-кнопка в конце дорожки
-			Button(action: onPlus) {
+				if isEditingURL {
+					// Содержимое режима редактирования URL
+					urlEditingContent(width: scrollViewWidth)
+				} else {
+					// Нормальный режим с вкладками
+					tabsContent(width: scrollViewWidth)
+				}
+			}
+
+			plusButton()
+		}
+		.padding(.leading, ChromeMetrics.toolbarLeftInsetAfterTraffic) // Добавляем отступ слева
+	}
+
+	@ViewBuilder
+	private func tabsContent(width: CGFloat) -> some View {
+		let currentTabId = tabs.indices.contains(currentIndex) ? tabs[currentIndex].id : nil
+		let effectiveTabId = scrollSelection ?? currentTabId
+		let effectiveTabWidth = (effectiveTabId.flatMap { tabWidthById[$0] }) ?? ChromeMetrics.tabMinWidth
+		let scrollViewWidth = width - elementHeight - ChromeMetrics.interItemSpacing - ChromeMetrics.toolbarLeftInsetAfterTraffic
+		// Используем ширину ScrollView для расчета inset (как было в предыдущем коммите)
+		let tabInset = max(0, (scrollViewWidth / 2) - (effectiveTabWidth / 2) - ChromeMetrics.interItemSpacing - ChromeMetrics.tabInnerHorizontalPadding)
+
+		ScrollView(.horizontal, showsIndicators: false) {
+			HStack(spacing: ChromeMetrics.interItemSpacing) {
+				tabItems()
+			}
+			.padding(.horizontal, tabInset)
+		}
+		.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+		.scrollIndicators(.hidden, axes: .vertical)
+		.defaultScrollAnchor(.center)
+		.scrollTargetBehavior(.viewAligned(limitBehavior: .always, anchor: .center))
+		.scrollPosition(id: $scrollSelection, anchor: .center)
+		.frame(maxWidth: .infinity)
+		.frame(height: elementHeight)
+		.opacity(isEditingURL ? 0 : 1)
+		.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
+	}
+
+	@ViewBuilder
+	private func plusButton() -> some View {
+		Button(action: {
+			onPlus()
+			isEditingURL = false
+		}) {
+			ZStack {
+				Circle()
+					.fill(Color.clear)
+					.frame(width: elementHeight, height: elementHeight)
+					.glassEffect(.clear.interactive(), in: Circle())
+					.shadow(color: .black.opacity(ChromeMetrics.shadeOpacity), radius: ChromeMetrics.shadeBlurRadius, x: 0, y: ChromeMetrics.shadeOffset)
+
 				Image(systemName: "plus")
 					.font(.system(size: 16, weight: .semibold))
+					.foregroundColor(.primary)
 			}
-			.buttonStyle(.plain)
-			.frame(width: elementHeight, height: elementHeight)
-			.background(Color.clear, in: Circle())
-			.glassEffect(.clear.interactive(), in: Circle())
-			.shadow(color: .black.opacity(ChromeMetrics.shadeOpacity), radius: ChromeMetrics.shadeBlurRadius, x: 0, y: ChromeMetrics.shadeOffset)
 		}
-		.padding(.vertical, ChromeMetrics.verticalContentInset)
+		.buttonStyle(.plain)
+		.frame(width: elementHeight, height: elementHeight)
+	}
+
+	@ViewBuilder
+	private func urlEditingContent(width: CGFloat) -> some View {
+		// ScrollView с TextField для редактирования URL
+		ScrollView(.horizontal, showsIndicators: false) {
+			TextField("", text: $editingURL)
+				.font(.system(size: ChromeMetrics.tabFontSize, weight: .regular))
+				.textFieldStyle(.plain)
+				.padding(.horizontal, 8) // Небольшой padding слева
+				.frame(height: elementHeight)
+				.frame(minWidth: width - 4 * ChromeMetrics.tabInnerHorizontalPadding) // Минимальная ширина для прокрутки
+				.focused($isURLEditorFocused)
+				.onSubmit {
+					// Навигация к новому URL при нажатии Enter
+					if !editingURL.isEmpty {
+						onNavigateToURL(editingURL)
+					}
+					withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+						isEditingURL = false
+						isURLEditorFocused = false
+					}
+				}
+				.onChange(of: isURLEditorFocused) { _, focused in
+					if !focused && isEditingURL {
+						// Выход из режима редактирования при потере фокуса
+						withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) {
+							isEditingURL = false
+						}
+					}
+				}
+		}
+		.frame(width: width - 4 * ChromeMetrics.tabInnerHorizontalPadding)
+		.frame(height: elementHeight)
 	}
 
 	var body: some View {
@@ -557,6 +771,7 @@ private struct TabBar: View {
 			carouselContent(width: proxy.size.width)
 		}
 		.frame(height: barHeight)
+		.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
 		.onChange(of: currentIndex) { _, new in
 			guard tabs.indices.contains(new) else { return }
 			withAnimation(ChromeMetrics.snapSpring) {
@@ -754,6 +969,7 @@ private struct BottomHoverTracker: NSViewRepresentable {
 			super.viewDidMoveToWindow()
 			installTracking()
 			observeWindowResize()
+			updateHoverStateForCurrentMouseLocation()
 		}
 
 		override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -770,12 +986,13 @@ private struct BottomHoverTracker: NSViewRepresentable {
 			guard let window = self.window, let frameView = window.contentView?.superview else { return }
 			if let t = tracking, let owner = trackingOwnerView { owner.removeTrackingArea(t) }
 			let full = frameView.bounds
-			let rect = NSRect(x: 0, y: 0, width: full.width, height: max(0, barHeight))
+			let rect = NSRect(x: 0, y: ChromeMetrics.bottomOffset, width: full.width, height: max(0, barHeight))
 			let options: NSTrackingArea.Options = [.mouseEnteredAndExited, .activeInKeyWindow]
 			let tr = NSTrackingArea(rect: rect, options: options, owner: self, userInfo: nil)
 			frameView.addTrackingArea(tr)
 			tracking = tr
 			trackingOwnerView = frameView
+			updateHoverStateForCurrentMouseLocation()
 		}
 
 		private func observeWindowResize() {
@@ -793,6 +1010,19 @@ private struct BottomHoverTracker: NSViewRepresentable {
 
 		override func mouseEntered(with event: NSEvent) { visibilityHandler?(true) }
 		override func mouseExited(with event: NSEvent) { visibilityHandler?(false) }
+		override func mouseMoved(with event: NSEvent) { updateHoverStateForCurrentMouseLocation() }
+
+		private func updateHoverStateForCurrentMouseLocation() {
+			guard let window = self.window, let frameView = window.contentView?.superview else { return }
+			if window.styleMask.contains(.fullScreen) {
+				visibilityHandler?(true)
+				return
+			}
+			let mouseInWindow = window.mouseLocationOutsideOfEventStream
+			let full = frameView.bounds
+			let bottomRect = NSRect(x: 0, y: ChromeMetrics.bottomOffset, width: full.width, height: max(0, barHeight))
+			visibilityHandler?(bottomRect.contains(mouseInWindow))
+		}
 	}
 }
 
@@ -805,6 +1035,8 @@ private struct HoverBarOverlay: View {
 	let onSelect: (Int) -> Void
 	let onClose: (Int) -> Void
 	let onPlus: () -> Void
+	let onNavigateToURL: (String) -> Void
+	@Binding var isEditingURL: Bool
 	@Binding var pageProgress: Double
 	@Binding var pageIsLoading: Bool
 
@@ -851,10 +1083,13 @@ private struct HoverBarOverlay: View {
 						onSelect: onSelect,
 						onClose: onClose,
 						barHeight: barHeight,
-						onPlus: onPlus
+						onPlus: onPlus,
+						onNavigateToURL: onNavigateToURL,
+						isEditingURL: $isEditingURL
 					)
 						.frame(width: availableWidth, height: barHeight)
 						.position(x: leftInset + availableWidth / 2, y: barHeight / 2)
+						.offset(y: position == .top ? ChromeMetrics.topOffset : ChromeMetrics.bottomOffset)
 						.blur(radius: isVisible ? 0 : ChromeMetrics.hoverBlurRadius)
 						.opacity(isVisible ? 1 : 0)
 						.offset(y: isVisible ? 0 : (position == .top ? -edgeOffset : edgeOffset))
@@ -879,6 +1114,8 @@ private struct HoverBarContainer: View {
 	let onSelect: (Int) -> Void
 	let onClose: (Int) -> Void
 	let onPlus: () -> Void
+	let onNavigateToURL: (String) -> Void
+	@Binding var isEditingURL: Bool
 	@Binding var pageProgress: Double
 	@Binding var pageIsLoading: Bool
 
@@ -892,6 +1129,8 @@ private struct HoverBarContainer: View {
 			onSelect: onSelect,
 			onClose: onClose,
 			onPlus: onPlus,
+			onNavigateToURL: onNavigateToURL,
+			isEditingURL: $isEditingURL,
 			pageProgress: $pageProgress,
 			pageIsLoading: $pageIsLoading
 		)

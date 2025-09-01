@@ -25,6 +25,7 @@ fi
 FRAMEWORK_SRC_PATH="$CEF_SRC_DIR/Chromium Embedded Framework.framework"
 FRAMEWORK_DST_PATH="$APP_BUILT_PATH/Contents/Frameworks/Chromium Embedded Framework.framework"
 
+
 # Clean and Copy Framework
 rm -rf "$FRAMEWORK_DST_PATH"
 mkdir -p "$(dirname "$FRAMEWORK_DST_PATH")"
@@ -161,6 +162,3 @@ EOF
 # This must be done *after* helpers are created and signed.
 install_name_tool -id "@rpath/Chromium Embedded Framework.framework/Chromium Embedded Framework" "$FRAMEWORK_DST_PATH/Versions/A/Chromium Embedded Framework"
 codesign --force --sign "$SIGNING_IDENTITY" --timestamp=none --deep "$FRAMEWORK_DST_PATH"
-
-
-
