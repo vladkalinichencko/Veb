@@ -82,6 +82,7 @@ public:
 
     // CefDisplayHandler
     void OnLoadingProgressChange(CefRefPtr<CefBrowser> browser, double progress) override;
+    void OnFullscreenModeChange(CefRefPtr<CefBrowser> browser, bool fullscreen) override;
     void OnTitleChange(CefRefPtr<CefBrowser> browser, const CefString& title) override;
 
     // CefLoadHandler
@@ -725,10 +726,42 @@ void SimpleClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> browser, CefRefPtr<
         NSString *selectedText = hasSelection ? [NSString stringWithUTF8String:params->GetSelectionText().ToString().c_str()] : @"";
         BOOL isEditable = params->IsEditable();
 
-        // Check for media content (images and videos)
-        int typeFlags = params->GetTypeFlags();
-        BOOL isImage = (typeFlags & CM_TYPEFLAG_MEDIA) && !(typeFlags & CM_TYPEFLAG_EDITABLE);
-        BOOL isVideo = (typeFlags & CM_TYPEFLAG_MEDIA) && (typeFlags & CM_TYPEFLAG_EDITABLE); // Videos are often editable
+        // Check for media content (images and videos).
+        // Use a robust detection: prefer mediaType, then source URL heuristics.
+        BOOL isImage = NO;
+        BOOL isVideo = NO;
+
+        // CEF provides media type hints via GetMediaType (if available) or type flags.
+        // Try to detect via source URL first for reliability across sites like YouTube.
+        CefString sourceUrl = params->GetSourceUrl();
+        NSString *sourceURLStr = sourceUrl.length() ? [NSString stringWithUTF8String:sourceUrl.ToString().c_str()] : @"";
+
+        if (sourceURLStr.length > 0) {
+            NSString *lower = [sourceURLStr lowercaseString];
+            if ([lower containsString:@".mp4"] || [lower containsString:@".webm"] || [lower containsString:@".mov"] || [lower containsString:@".mkv"]) {
+                isVideo = YES;
+            } else if ([lower containsString:@".png"] || [lower containsString:@".jpg"] || [lower containsString:@".jpeg"] || [lower containsString:@".gif"] || [lower containsString:@".bmp"] || [lower containsString:@".svg"]) {
+                isImage = YES;
+            }
+        }
+
+        // Fall back to type flags if no strong hint from URL
+        if (!isImage && !isVideo) {
+            int typeFlags = params->GetTypeFlags();
+            // If media flag set and the media is not editable, assume image; if media flag set and editable, treat as video if source URL not an image
+            if (typeFlags & CM_TYPEFLAG_MEDIA) {
+                // If the context indicates a link to a media resource, decide by extension
+                if (sourceURLStr.length > 0) {
+                    // Already tried extensions above; if none matched, prefer video when editable flag is present
+                    isVideo = params->IsEditable();
+                    isImage = !isVideo;
+                } else {
+                    // No source URL: infer from editable flag
+                    isVideo = params->IsEditable();
+                    isImage = !isVideo;
+                }
+            }
+        }
 
         NSString *imageSourceURL = @"";
         NSString *videoSourceURL = @"";
@@ -783,6 +816,24 @@ void SimpleClient::OnLoadingProgressChange(CefRefPtr<CefBrowser> /*browser*/, do
         // Private selector to broadcast progress to Swift layer
         if ([owner_ respondsToSelector:@selector(_updateLoadingProgress:)]) {
             [owner_ performSelector:@selector(_updateLoadingProgress:) withObject:@(progress)];
+        }
+    });
+}
+
+void SimpleClient::OnFullscreenModeChange(CefRefPtr<CefBrowser> /*browser*/, bool fullscreen) {
+    if (!owner_) return;
+    // Toggle window fullscreen on the main thread
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *w = owner_.window;
+        if (!w) return;
+        if (fullscreen) {
+            if (!(w.styleMask & NSWindowStyleMaskFullScreen)) {
+                [w toggleFullScreen:nil];
+            }
+        } else {
+            if (w.styleMask & NSWindowStyleMaskFullScreen) {
+                [w toggleFullScreen:nil];
+            }
         }
     });
 }
