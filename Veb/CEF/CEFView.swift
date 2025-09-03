@@ -8,6 +8,10 @@ protocol BrowserControlling: AnyObject {
     func inspectElement()
     func loadURLString(_ urlString: String)
     func executeJavaScript(_ script: String)
+    func zoomIn()
+    func zoomOut()
+    func setZoomLevel(_ level: Double)
+    func zoomLevel() -> Double
     var canGoBack: Bool { get }
     var canGoForward: Bool { get }
     var currentURL: String { get }
@@ -23,6 +27,11 @@ extension CEFContainerView: BrowserControlling {
         // Call the Objective-C method directly via selector to avoid recursion
         self.perform(#selector(self.executeJavaScript(_:)), with: script)
     }
+
+    @objc func zoomIn() { self.perform(#selector(self.zoomIn)) }
+    @objc func zoomOut() { self.perform(#selector(self.zoomOut)) }
+    func setZoomLevel(_ level: Double) { self.setZoomLevel(level) }
+    func zoomLevel() -> Double { self.zoomLevel() }
 }
 
 struct CEFNSViewRepresentable: NSViewRepresentable {
@@ -125,6 +134,7 @@ struct CEFWebView: View {
     var externalProgress: Binding<Double>? = nil
     var externalIsLoading: Binding<Bool>? = nil
     var externalTitle: Binding<String>? = nil
+    var externalController: Binding<BrowserControlling?>? = nil
 
     @State private var internalProgress: Double = 0
     @State private var internalIsLoading: Bool = false
@@ -155,6 +165,12 @@ struct CEFWebView: View {
                 title: titleBinding
             )
         }
+        .onAppear {
+            // Propagate controller out when requested (controller is set asynchronously)
+            if let ext = externalController {
+                ext.wrappedValue = controller
+            }
+        }
     }
 }
 
@@ -178,5 +194,3 @@ private struct TopLoadingProgressLine: View {
         .padding(.top, 0)
     }
 }
-
-

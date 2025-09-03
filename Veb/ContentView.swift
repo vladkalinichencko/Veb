@@ -8,6 +8,17 @@
 import SwiftUI
 import Combine
 
+// MARK: - Debug logging helpers for tab interactions
+fileprivate let TABS_DEBUG_LOG: Bool = true
+fileprivate func tabsTimestamp() -> String {
+    let ms = Int(Date().timeIntervalSince1970 * 1000)
+    return String(ms)
+}
+fileprivate func tabsLog(_ message: String) {
+    guard TABS_DEBUG_LOG else { return }
+    print("[Tabs \(tabsTimestamp())ms] \(message)")
+}
+
 private func hideWindowTitle(_ window: NSWindow?) {
 	guard let window = window else { return }
 	window.titleVisibility = .hidden
@@ -46,8 +57,6 @@ private enum ChromeMetrics {
 	static let shadowOffset: CGFloat = 1.0
 }
 
-
-
 struct TabData: Identifiable, Equatable {
     let id = UUID()
     var title: String
@@ -84,12 +93,17 @@ final class TabsViewModel: ObservableObject {
 	}
 
 	func addNewTab(urlString: String? = nil, activate: Bool = true) {
+		tabsLog("VM.addNewTab start activate=\(activate) currentIndex=\(currentIndex) tabsCount=\(tabs.count)")
 		let url = urlString ?? "https://ya.ru"
 		let title = readableTitle(for: url)
 		let new = TabData(title: title, url: url, isLoading: true, progress: 0.0, pageTitle: title)
 		let insertIndex = min(currentIndex + 1, tabs.count)
 		tabs.insert(new, at: insertIndex)
-		if activate { currentIndex = insertIndex }
+		tabsLog("VM.addNewTab inserted id=\(new.id) at index=\(insertIndex) tabsCount=\(tabs.count)")
+		if activate {
+			currentIndex = insertIndex
+			tabsLog("VM.addNewTab set currentIndex=\(currentIndex)")
+		}
 		isEditingURL = false // Выход из режима редактирования
 		savePersistentState()
 	}
@@ -299,6 +313,14 @@ fileprivate struct FaviconOrClose: View {
     }
 }
 
+// PreferenceKey для сбора X-координат центров вкладок в координатном пространстве карусели
+private struct TabCentersKey: PreferenceKey {
+    static let defaultValue: [UUID: CGFloat] = [:]
+    static func reduce(value: inout [UUID: CGFloat], nextValue: () -> [UUID: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
 fileprivate struct TabBarItemView: View {
     let text: String
     let urlString: String
@@ -374,9 +396,11 @@ fileprivate struct TabBarItemView: View {
 
 struct ContentView: View {
 	@StateObject private var vm = TabsViewModel()
-	@AppStorage("barPosition") private var barPosition: String = "top" // top or bottom
+	@AppStorage("barPosition") private var barPosition: String = "bottom" // top or bottom
 
 	@Environment(\.colorScheme) private var colorScheme
+
+	@State private var controllers: [UUID: BrowserControlling] = [:]
 
 	private func updateWindowBackground() {
 		guard let window = NSApplication.shared.windows.first else { return }
@@ -393,9 +417,9 @@ struct ContentView: View {
 
     var body: some View {
 		ZStack(alignment: .bottom) {
-			ForEach(Array(vm.tabs.enumerated()), id: \.element.id) { idx, tab in
-				CEFWebView(
-					urlString: tab.url,
+				ForEach(Array(vm.tabs.enumerated()), id: \.element.id) { idx, tab in
+					CEFWebView(
+						urlString: tab.url,
 					externalProgress: Binding(
 						get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].progress : 0.0 },
 						set: { v in
@@ -421,12 +445,24 @@ struct ContentView: View {
 								}
 							}
 						}
+					),
+						externalController: Binding(
+							get: { controllers[tab.id] },
+							set: { newVal in
+								if let v = newVal { controllers[tab.id] = v } else { controllers.removeValue(forKey: tab.id) }
+							}
+						)
 					)
-				)
                     .ignoresSafeArea()
                     .id("cef-view-\(tab.id)")
-					.opacity(idx == vm.currentIndex ? 1 : 0)
-					.allowsHitTesting(idx == vm.currentIndex)
+						.opacity(idx == vm.currentIndex ? 1 : 0)
+						.allowsHitTesting(idx == vm.currentIndex)
+				}
+			}
+		.onChange(of: vm.currentIndex) { _, new in
+			if vm.tabs.indices.contains(new) {
+				let id = vm.tabs[new].id
+				tabsLog("ContentView vm.currentIndex changed -> \(new) id=\(id)")
 			}
 		}
 		.overlay(alignment: .top) {
@@ -490,7 +526,38 @@ struct ContentView: View {
 						onNavigateToURL: { url in vm.navigateToURL(url) },
 						isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
 						pageProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
-						pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 })
+						pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 }),
+						onReload: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								c.reload()
+							}
+						},
+						onStop: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								c.stop()
+							}
+						},
+						onZoomIn: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								c.zoomIn()
+							}
+						},
+						onZoomOut: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								c.zoomOut()
+							}
+						},
+						getZoomLevel: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								return c.zoomLevel()
+							}
+							return 0.0
+						}
 					)
 					.ignoresSafeArea(.all, edges: .top)
 				}
@@ -527,7 +594,38 @@ struct ContentView: View {
 						onNavigateToURL: { url in vm.navigateToURL(url) },
 						isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
 						pageProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
-						pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 })
+						pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 }),
+						onReload: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								c.reload()
+							}
+						},
+						onStop: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								c.stop()
+							}
+						},
+						onZoomIn: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								c.zoomIn()
+							}
+						},
+						onZoomOut: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								c.zoomOut()
+							}
+						},
+						getZoomLevel: {
+							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+							   let c = controllers[id] {
+								return c.zoomLevel()
+							}
+							return 0.0
+						}
 					)
 					.ignoresSafeArea(.all, edges: .bottom)
 				}
@@ -590,70 +688,78 @@ struct ContentView: View {
 
 // MARK: - SwiftUI Tab Bar Content
 private struct TabBar: View {
-	let tabs: [TabData]
-	let currentIndex: Int
-	let onSelect: (Int) -> Void
-	let onClose: (Int) -> Void
-	let barHeight: CGFloat
-	let onPlus: () -> Void
-	let onNavigateToURL: (String) -> Void
-	@Binding var isEditingURL: Bool
+    let tabs: [TabData]
+    let currentIndex: Int
+    let onSelect: (Int) -> Void
+    let onClose: (Int) -> Void
+    let barHeight: CGFloat
+    let onPlus: () -> Void
+    let onNavigateToURL: (String) -> Void
+    @Binding var isEditingURL: Bool
+    // New: actions for side buttons and state
+    @Binding var pageIsLoading: Bool
+    let onReload: () -> Void
+    let onStop: () -> Void
+    let onZoomIn: () -> Void
+    let onZoomOut: () -> Void
+    let getZoomLevel: () -> Double
 
 	@State private var firstTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var lastTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var tabWidthById: [UUID: CGFloat] = [:]
-	@State private var tabCenterXById: [UUID: CGFloat] = [:] // Отслеживаем позицию центра каждой вкладки
-	@State private var scrollViewCenterX: CGFloat = 0 // Позиция центра scroll view
-	@State private var scrollViewProxy: ScrollViewProxy? = nil // Прокси для программного скроллинга
-	@State private var isCenteringTab: Bool = false // Флаг предотвращения бесконечного цикла центрирования
-	@State private var lastScrollMidX: CGFloat = 0
-	@State private var lastScrollTime: TimeInterval = 0
-	@State private var idleDebounceWorkItem: DispatchWorkItem? = nil // debounce when no scroll changes
+    @State private var tabCentersById: [UUID: CGFloat] = [:]
+    @State private var pendingSnap: DispatchWorkItem? = nil
+    @State private var pendingVerifySnap: DispatchWorkItem? = nil
 	@State private var editingURL: String = ""
 	@FocusState private var isURLEditorFocused: Bool
+	@State private var isUserDragging: Bool = false
 
-	var elementHeight: CGFloat { ChromeMetrics.elementSize }
+    var elementHeight: CGFloat { ChromeMetrics.elementSize }
+    var sideGutter: CGFloat { ChromeMetrics.elementSize + ChromeMetrics.padding }
 
 	// Изолируем сложный ForEach в @ViewBuilder, чтобы помочь компилятору
-	@ViewBuilder
-	private func tabItems() -> some View {
-		ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-			TabBarItemView(
+    @ViewBuilder
+    private func tabItems(reader: ScrollViewProxy) -> some View {
+        ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+            TabBarItemView(
 				text: tab.pageTitle.isEmpty ? (tab.title.isEmpty ? tab.url : tab.title) : tab.pageTitle,
 				urlString: tab.url,
 				isSelected: idx == currentIndex,
 				height: elementHeight,
-				onSelect: {
-					if idx == currentIndex && !isEditingURL {
-						// Вход в режим редактирования URL
-						editingURL = tab.url
-						withAnimation(ChromeMetrics.springAnimation) {
-							isEditingURL = true
-							isURLEditorFocused = true
-						}
-					} else {
-						// Выход из режима редактирования при выборе другой вкладки
-						if isEditingURL {
-							withAnimation(ChromeMetrics.springAnimation) {
-								isEditingURL = false
-								isURLEditorFocused = false
-							}
-						}
-						// Просто обновляем currentIndex
-						onSelect(idx)
-					}
-				},
-				onClose: { onClose(idx) },
-				isLoading: tab.isLoading
+                onSelect: {
+                    if idx == currentIndex && !isEditingURL {
+                        // Вход в режим редактирования URL
+                        editingURL = tab.url
+                        withAnimation(ChromeMetrics.springAnimation) {
+                            isEditingURL = true
+                            isURLEditorFocused = true
+                        }
+                    } else {
+                        // Выход из режима редактирования при выборе другой вкладки
+                        if isEditingURL {
+                            withAnimation(ChromeMetrics.springAnimation) {
+                                isEditingURL = false
+                                isURLEditorFocused = false
+                            }
+                        }
+                        // Просто обновляем currentIndex и запускаем один программный скролл
+                        tabsLog("USER tap tab idx=\(idx) id=\(tab.id)")
+                        onSelect(idx)
+                        let targetId = tabs[idx].id
+                        withAnimation(.easeOut(duration: 0.3)) {
+                            reader.scrollTo(targetId, anchor: .center)
+                        }
+                    }
+                },
+                onClose: { onClose(idx) },
+                isLoading: tab.isLoading
 			)
 			.id(tab.id)
-			.scrollTransition(.interactive, axis: .horizontal) { content, phase in
-				content.scaleEffect(phase.isIdentity ? 1.0 : 0.95)
-					.opacity(phase.isIdentity ? 1.0 : 0.7)
-			}
 			.background(
 				GeometryReader { g in
+					let midX = g.frame(in: .named("tabs-scroll")).midX
 					Color.clear
+						.preference(key: TabCentersKey.self, value: [tab.id: midX])
 						.onAppear {
 							let w = g.size.width
 							tabWidthById[tab.id] = w
@@ -665,200 +771,183 @@ private struct TabBar: View {
 							if idx == 0 { firstTabWidthMeasured = newW }
 							if idx == tabs.count - 1 { lastTabWidthMeasured = newW }
 						}
-						.onChange(of: g.frame(in: .global).midX) { _, newCenter in
-							// Отслеживаем глобальную позицию центра вкладки
-							tabCenterXById[tab.id] = newCenter
-							// лог: изменение центра вкладки
-							// Определяем активную вкладку на основе близости к центру
-							updateActiveTabFromPositions()
-						}
 				}
 			)
 		}
-		.scrollTargetLayout()
-	}
-
-	// Функция для определения активной вкладки по позициям
-	private func updateActiveTabFromPositions() {
-		if tabs.isEmpty { return }
-
-		var nearestIndex = 0
-		var minDistance = CGFloat.greatestFiniteMagnitude
-
-		// Проходим по всем вкладкам и ищем ближайшую к центру ScrollView
-		for (index, tab) in tabs.enumerated() {
-			let tabCenter = tabCenterXById[tab.id] ?? 0
-			let distance = abs(tabCenter - scrollViewCenterX)
-			if distance < minDistance {
-				minDistance = distance
-				nearestIndex = index
-			}
-		}
-
-		// Немедленно обновляем активную вкладку для подсветки во время скролла
-		if nearestIndex != currentIndex {
-			onSelect(nearestIndex)
-		}
-
-		// Триггерим unified snap решение (минимальная логика)
-		// Если уже идёт центрирование, не запускаем новый
-		if !isCenteringTab {
-			snapIfNeeded(nearestIndex: nearestIndex, nearestDistance: minDistance)
-		}
-	}
-
-	// Unified snap decision: always snap to nearestIndex
-	private func snapIfNeeded(nearestIndex: Int, nearestDistance: CGFloat) {
-		guard scrollViewProxy != nil else { return }
-		// Always perform snap to nearestIndex (covers case nearest==current as well)
-		snapToTab(nearestIndex)
-	}
-
-	// remove centerCurrentTabIfNeeded (its logic moved into snapIfNeeded)
-	// (we'll keep the function name but make it call snapIfNeeded for backward compatibility)
-	private func centerCurrentTabIfNeeded() {
-		// backward compatibility: compute current nearest and call unified snap
-		var nearestIndex = 0
-		var minDistance = CGFloat.greatestFiniteMagnitude
-		for (index, tab) in tabs.enumerated() {
-			let c = tabCenterXById[tab.id] ?? 0
-			let d = abs(c - scrollViewCenterX)
-			if d < minDistance { minDistance = d; nearestIndex = index }
-		}
-		snapIfNeeded(nearestIndex: nearestIndex, nearestDistance: minDistance)
 	}
 
 	// Разбиваем сложную иерархию на отдельный билдер, чтобы ускорить типизацию
 	@ViewBuilder
-	private func carouselContent(width: CGFloat) -> some View {
-		let currentTabId = tabs.indices.contains(currentIndex) ? tabs[currentIndex].id : nil
-		let effectiveTabId = currentTabId
+    private func carouselContent(width: CGFloat) -> some View {
+        let currentTabId = tabs.indices.contains(currentIndex) ? tabs[currentIndex].id : nil
+        let effectiveTabId = currentTabId
 
-		// В режиме редактирования капсула расширяется до полной ширины
-		let capsuleWidth = isEditingURL ? width : (effectiveTabId.flatMap { tabWidthById[$0] }) ?? ChromeMetrics.tabMinWidth
+        // Рассчитываем ширину капсулы: активная вкладка + боковые карманы под кнопки
+        let baseWidth = (effectiveTabId.flatMap { tabWidthById[$0] }) ?? ChromeMetrics.tabMinWidth
+        let capsuleWidth = (isEditingURL ? width : min(width, baseWidth + 2 * sideGutter))
 
-		ZStack {
-			// Капсула как background (расширяется до полной ширины в режиме редактирования)
-			Color.clear
-				.frame(width: capsuleWidth, height: elementHeight)
-				.background(Color.clear, in: Capsule())
-				.glassEffect(.clear.interactive(), in: Capsule())
-				.shadow(color: .black.opacity(ChromeMetrics.shadowOpacity), radius: ChromeMetrics.shadowBlur, x: 0, y: ChromeMetrics.shadowOffset)
-				.allowsHitTesting(false)
-				.animation(ChromeMetrics.expandSpring, value: capsuleWidth)
+        ZStack {
+            // Капсула как background (расширяется до полной ширины в режиме редактирования)
+            Color.clear
+                .frame(width: capsuleWidth, height: elementHeight)
+                .background(Color.clear, in: Capsule())
+                .glassEffect(.clear.interactive())
+                .shadow(color: .black.opacity(ChromeMetrics.shadowOpacity), radius: ChromeMetrics.shadowBlur, x: 0, y: ChromeMetrics.shadowOffset)
+                .allowsHitTesting(false)
+                .animation(ChromeMetrics.expandSpring, value: capsuleWidth)
 
-			// Переключаемся между режимами: вкладки или редактирование URL
-			if isEditingURL {
-				urlEditingContent(width: width)
-			} else {
-				tabsContent(width: width)
-			}
-		}
+            // Переключаемся между режимами: вкладки или редактирование URL
+            if isEditingURL {
+                urlEditingContent(width: width)
+            } else {
+                tabsContent(width: width)
+            }
+
+            // Левая кнопка: перезагрузка
+            HStack {
+                Button(action: {
+                    if pageIsLoading { onStop() } else { onReload() }
+                }) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.clear)
+                            .frame(width: elementHeight, height: elementHeight)
+                            .shadow(color: .black.opacity(ChromeMetrics.shadowOpacity), radius: ChromeMetrics.shadowBlur, x: 0, y: ChromeMetrics.shadowOffset)
+                        Image(systemName: pageIsLoading ? "xmark" : "arrow.clockwise")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.primary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .frame(width: elementHeight, height: elementHeight)
+                Spacer()
+            }
+            .frame(width: capsuleWidth, height: elementHeight)
+
+            // Правая кнопка: настройки сайта
+            HStack {
+                Spacer()
+                SiteSettingsButton(onZoomOut: onZoomOut, onZoomIn: onZoomIn, getZoomLevel: getZoomLevel)
+            }
+            .frame(width: capsuleWidth, height: elementHeight)
+        }
+        .frame(height: elementHeight)
+    }
+
+	@ViewBuilder
+    private func tabsContent(width: CGFloat) -> some View {
+        let leadingInset = max(0, width / 2 - firstTabWidthMeasured / 2)
+        let trailingInset = max(0, width / 2 - lastTabWidthMeasured / 2)
+
+        // Более плавная анимация прикрепления к центру
+        let snapAnimation = Animation.easeOut(duration: 0.3)
+
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: ChromeMetrics.interItemSpacing) {
+                    tabItems(reader: reader)
+                }
+                .padding(.leading, leadingInset)
+                .padding(.trailing, trailingInset)
+            }
+            .coordinateSpace(name: "tabs-scroll")
+            .onPreferenceChange(TabCentersKey.self) { values in
+                // 1) Обновляем центры вкладок
+                tabCentersById = values
+                guard !values.isEmpty else { return }
+
+                let viewportCenter = width / 2
+                // 2) Непрерывно обновляем активную вкладку как ближайшую по позиции
+                if let nearestId = values.min(by: { abs($0.value - viewportCenter) < abs($1.value - viewportCenter) })?.key,
+                   let idx = tabs.firstIndex(where: { $0.id == nearestId }), idx != currentIndex {
+                    tabsLog("Immediate select nearest idx=\(idx) id=\(nearestId)")
+                    onSelect(idx)
+                }
+
+                // 3) Доводочный снэп: после паузы центрируем выбранную вкладку, если она заметно смещена
+                let idleDelay: TimeInterval = 0.08
+                let centerThreshold: CGFloat = 3.0
+                pendingSnap?.cancel()
+                tabsLog("Schedule idleSnap after \(idleDelay)s")
+                let work = DispatchWorkItem {
+                    guard tabs.indices.contains(currentIndex) else { return }
+                    let selId = tabs[currentIndex].id
+                    guard let selCenter = tabCentersById[selId] else { return }
+                    let error = abs(selCenter - viewportCenter)
+                    if error > centerThreshold {
+                        tabsLog("idleSnap center selected id=\(selId) error=\(Int(error))")
+                        withAnimation(snapAnimation) {
+                            reader.scrollTo(selId, anchor: .center)
+                        }
+                        // Пост-верификация один раз после завершения анимации
+                        let verifyDelay: TimeInterval = 0.30
+                        let verifyThreshold: CGFloat = 2.0
+                        pendingVerifySnap?.cancel()
+                        let verify = DispatchWorkItem {
+                            guard tabs.indices.contains(currentIndex) else { return }
+                            let verifyId = tabs[currentIndex].id
+                            guard let vCenter = tabCentersById[verifyId] else { return }
+                            let vError = abs(vCenter - viewportCenter)
+                            if vError > verifyThreshold {
+                                tabsLog("verifySnap recenter id=\(verifyId) error=\(Int(vError))")
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    reader.scrollTo(verifyId, anchor: .center)
+                                }
+                            } else {
+                                tabsLog("verifySnap ok; error=\(Int(vError)) <= \(Int(verifyThreshold))")
+                            }
+                        }
+                        pendingVerifySnap = verify
+                        DispatchQueue.main.asyncAfter(deadline: .now() + verifyDelay, execute: verify)
+                    } else {
+                        tabsLog("idleSnap skip; error=\(Int(error)) <= \(Int(centerThreshold))")
+                    }
+                }
+                pendingSnap = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + idleDelay, execute: work)
+            }
+            .onAppear {
+                // Центрируем активную вкладку при первом появлении
+                if tabs.indices.contains(currentIndex) {
+                    let id = tabs[currentIndex].id
+                    DispatchQueue.main.async {
+                        tabsLog("onAppear center currentIndex=\(currentIndex) id=\(id)")
+                        reader.scrollTo(id, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: currentIndex) { _, new in
+                if tabs.indices.contains(new) {
+                    let id = tabs[new].id
+                    tabsLog("currentIndex changed -> \(new) id=\(id)")
+                }
+            }
+            
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { _ in
+                        if !isUserDragging { isUserDragging = true }
+                    }
+                    .onEnded { _ in
+                        isUserDragging = false
+                        tabsLog("dragEnded -> wait for idleSnap")
+                    }
+            )
+        }
 		.frame(height: elementHeight)
+		.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+		.scrollIndicators(.hidden, axes: .vertical)
+		.opacity(isEditingURL ? 0 : 1)
+		.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
 	}
 
-	@ViewBuilder
-	private func tabsContent(width: CGFloat) -> some View {
-		let currentTabId = tabs.indices.contains(currentIndex) ? tabs[currentIndex].id : nil
-		let effectiveTabId = currentTabId
-		let effectiveTabWidth = (effectiveTabId.flatMap { tabWidthById[$0] }) ?? ChromeMetrics.tabMinWidth
-
-		GeometryReader { geometry in
-			let scrollViewWidth = geometry.size.width
-			let tabInset = max(0, scrollViewWidth / 2 - effectiveTabWidth / 2)
-
-			ScrollViewReader { proxy in
-				ScrollView(.horizontal, showsIndicators: false) {
-					HStack(spacing: ChromeMetrics.interItemSpacing) {
-						tabItems()
-					}
-					.padding(.horizontal, tabInset)
-				}
-				.onAppear {
-					scrollViewProxy = proxy
-				}
-			}
-			.frame(height: elementHeight) // Важно: устанавливаем высоту ScrollView
-			.scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-			.scrollIndicators(.hidden, axes: .vertical)
-			.defaultScrollAnchor(.center)
-			.overlay(
-				GeometryReader { scrollGeometry in
-					Color.clear
-						.onChange(of: scrollGeometry.frame(in: .global).midX) { oldCenter, newCenter in
-							let dx = newCenter - lastScrollMidX
-							// print("[Tabs][scrollGeometry] onChange: dx=\(Int(dx)), oldCenter=\(Int(oldCenter)), newCenter=\(Int(newCenter)), isCenteringTab=\(isCenteringTab)")
-
-							if abs(dx) > 5.0 { // Если движение больше 5px, считаем что drag started
-								// print("[Tabs][drag] started: dx=\(Int(dx)) from=\(Int(oldCenter)) to=\(Int(newCenter))")
-							}
-
-							// Если есть заметное движение пользователя во время programmatic centering — считаем, что он прервал центрирование
-							if isCenteringTab && abs(dx) > 1.0 {
-								isCenteringTab = false
-							}
-
-							lastScrollMidX = newCenter
-
-							// отменяем предыдущий debounce, если есть
-							if let w = idleDebounceWorkItem {
-								w.cancel()
-								idleDebounceWorkItem = nil
-							}
-
-							// планируем новый debounce: если нет изменений 0.05s — считаем, что скролл остановился
-							let work = DispatchWorkItem {
-								// центрируем активную вкладку по id
-								guard self.tabs.indices.contains(self.currentIndex) else { return }
-								let activeId = self.tabs[self.currentIndex].id
-								let activeCenter = self.tabCenterXById[activeId] ?? 0
-								let dist = abs(activeCenter - self.scrollViewCenterX)
-								if dist > 5.0 && !self.isCenteringTab {
-									self.snapToTab(self.currentIndex)
-								}
-							}
-							idleDebounceWorkItem = work
-							DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
-
-							// обновляем центр для определения nearest
-							scrollViewCenterX = newCenter
-							updateActiveTabFromPositions()
-						}
-				}
-			)
-			.opacity(isEditingURL ? 0 : 1)
-			.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
-		}
-		.frame(height: elementHeight) // GeometryReader тоже должен иметь правильную высоту
-	}
+    
 
 	@ViewBuilder
-	private func plusButton() -> some View {
-		Button(action: {
-			onPlus()
-            $isEditingURL.wrappedValue = false
-		}) {
-			ZStack {
-				Circle()
-					.fill(Color.clear)
-					.frame(width: elementHeight, height: elementHeight)
-					.glassEffect(.clear.interactive(), in: Circle())
-					.shadow(color: .black.opacity(ChromeMetrics.shadowOpacity), radius: ChromeMetrics.shadowBlur, x: 0, y: ChromeMetrics.shadowOffset)
-
-				Image(systemName: "plus")
-					.font(.system(size: 16, weight: .semibold))
-					.foregroundColor(.primary)
-			}
-		}
-		.buttonStyle(.plain)
-		.frame(width: elementHeight, height: elementHeight)
-	}
-
-	@ViewBuilder
-	private func urlEditingContent(width: CGFloat) -> some View {
+    private func urlEditingContent(width: CGFloat) -> some View {
 		// ScrollView с TextField для редактирования URL
-		ScrollView(.horizontal, showsIndicators: false) {
-			TextField("", text: $editingURL)
+        ScrollView(.horizontal, showsIndicators: false) {
+            TextField("", text: $editingURL)
 				.font(.system(size: ChromeMetrics.tabFontSize, weight: .regular))
 				.textFieldStyle(.plain)
 				.padding(.horizontal, 8) // Небольшой padding слева
@@ -883,99 +972,51 @@ private struct TabBar: View {
 						}
 					}
 				}
-		}
-		.frame(width: width - 4 * ChromeMetrics.tabPadding)
-		.frame(height: elementHeight)
-	}
+        }
+        .frame(width: width - 4 * ChromeMetrics.tabPadding)
+        .frame(height: elementHeight)
+    }
 
-	var body: some View {
-		return GeometryReader { proxy in
-			carouselContent(width: proxy.size.width)
-		}
-		.frame(height: barHeight)
-		.animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
-		.onChange(of: currentIndex) { _, new in
+    var body: some View {
+        return GeometryReader { proxy in
+            carouselContent(width: proxy.size.width)
+        }
+        .frame(height: barHeight)
+        .animation(.spring(response: 0.35, dampingFraction: 0.75), value: isEditingURL)
+    }
 
-			// cancel any pending idle debounce to avoid a stale snap reverting selection
-			if let w = idleDebounceWorkItem {
-				w.cancel()
-				idleDebounceWorkItem = nil
-			}
+}
 
-			if !isCenteringTab {
-				snapToTab(new)
-			}
-		}
-		.onChange(of: tabs) { _, _ in
-			// Когда вкладки изменяются, обновляем определение активной вкладки
-			if !isCenteringTab {
-				// updateActiveTabFromPositions()
-			}
-		}
-		.onAppear {
-			// Определяем активную вкладку при первом появлении
-			updateActiveTabFromPositions()
-		}
-	}
+// MARK: - Settings Button + Popover
+fileprivate struct SiteSettingsButton: View {
+    let onZoomOut: () -> Void
+    let onZoomIn: () -> Void
+    let getZoomLevel: () -> Double
 
-	// Центрирует вкладку по индексу с анимацией
-	private func snapToTab(_ index: Int) {
-		// print("[Tabs][snapToTab] ENTRY: called for index=\(index), isCenteringTab=\(isCenteringTab)")
+    @State private var showPopover = false
 
-		guard let proxy = scrollViewProxy else { // print("[Tabs][snapToTab] no proxy"); return }
-			return
-		}
-		guard tabs.indices.contains(index) else { // print("[Tabs][snapToTab] index out of range"); return }
-			return
-		}
-
-		let tabId = tabs[index].id
-		let beforeCenter = tabCenterXById[tabId] ?? 0
-		// print("[Tabs][snapToTab] called for index=\(index) tabId=\(tabId) beforeCenter=\(beforeCenter) scrollViewCenter=\(scrollViewCenterX)")
-
-		isCenteringTab = true
-		// print("[Tabs][snapToTab] executing scrollTo for tabId=\(tabId) with anchor=.center")
-		// Более медленная retro анимация
-		withAnimation(.spring(response: 0.8, dampingFraction: 0.85)) {
-			proxy.scrollTo(tabId, anchor: .center)
-		}
-		// print("[Tabs][snapToTab] scrollTo completed for tabId=\(tabId)")
-		DispatchQueue.main.asyncAfter(deadline: .now() + 0.8 + 0.1) {
-			let afterCenter = self.tabCenterXById[tabId] ?? 0
-			let finalDist = abs(afterCenter - self.scrollViewCenterX)
-			// print("[Tabs][snapToTab] after animation: tabId=\(tabId) afterCenter=\(afterCenter) scrollViewCenter=\(self.scrollViewCenterX) finalDist=\(finalDist)")
-
-			self.updateActiveTabFromPositions()
-			// если после скролла таб действительно оказался в центре (или очень близко) — сбрасываем флаг
-
-			if finalDist <= 5.0 {
-				self.isCenteringTab = false
-				// print("[Tabs][snapToTab] SUCCESS: tab centered within 5px")
-
-			} else {
-				// print("[Tabs][snapToTab] FAILURE: tab not centered, distance=\(finalDist)")
-				// Попробуем еще раз через 0.1 сек с более сильной анимацией
-				DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-					// print("[Tabs][snapToTab] RETRY: attempting second scrollTo for tabId=\(tabId)")
-					withAnimation(.spring(response: 0.6, dampingFraction: 0.9)) {
-						self.scrollViewProxy?.scrollTo(tabId, anchor: .center)
-					}
-					// Проверяем результат второй попытки
-					DispatchQueue.main.asyncAfter(deadline: .now() + 0.6 + 0.1) {
-						let retryAfterCenter = self.tabCenterXById[tabId] ?? 0
-						let retryFinalDist = abs(retryAfterCenter - self.scrollViewCenterX)
-						// print("[Tabs][snapToTab] RETRY result: afterCenter=\(retryAfterCenter) finalDist=\(retryFinalDist)")
-						if retryFinalDist <= 10.0 {
-							// print("[Tabs][snapToTab] RETRY SUCCESS: tab centered within 10px")
-						} else {
-							// print("[Tabs][snapToTab] RETRY FAILURE: giving up")
-						}
-						self.isCenteringTab = false
-					}
-				}
-			}
-		}
-	}
+    var body: some View {
+        Button(action: { showPopover.toggle() }) {
+            ZStack {
+                Circle()
+                    .fill(Color.clear)
+                    .frame(width: ChromeMetrics.elementSize, height: ChromeMetrics.elementSize)
+                    .shadow(color: .black.opacity(ChromeMetrics.shadowOpacity), radius: ChromeMetrics.shadowBlur, x: 0, y: ChromeMetrics.shadowOffset)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.primary)
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(width: ChromeMetrics.elementSize, height: ChromeMetrics.elementSize)
+        .popover(isPresented: $showPopover, arrowEdge: .top) {
+            SiteSettingsPopover(
+                onZoomOut: onZoomOut,
+                onZoomIn: onZoomIn,
+                getZoomLevel: getZoomLevel
+            )
+        }
+    }
 }
 
 // Loading progress line definition (works on top or bottom)
@@ -1142,10 +1183,6 @@ private struct HoverTracker: NSViewRepresentable {
 
 		private func updateHoverStateForCurrentMouseLocation() {
 			guard let window = self.window, let frameView = window.contentView?.superview else { return }
-			if window.styleMask.contains(.fullScreen) {
-				visibilityHandler?(true)
-				return
-			}
 			let mouseInWindow = window.mouseLocationOutsideOfEventStream
 			let full = frameView.bounds
 
@@ -1232,18 +1269,24 @@ private struct HoverTracker: NSViewRepresentable {
 }
 
 private struct HoverBarOverlay: View {
-	let position: HoverPosition
-	let barHeight: CGFloat
-	@Binding var isVisible: Bool
-	let tabs: [TabData]
-	let currentIndex: Int
-	let onSelect: (Int) -> Void
-	let onClose: (Int) -> Void
-	let onPlus: () -> Void
-	let onNavigateToURL: (String) -> Void
-	@Binding var isEditingURL: Bool
-	@Binding var pageProgress: Double
-	@Binding var pageIsLoading: Bool
+    let position: HoverPosition
+    let barHeight: CGFloat
+    @Binding var isVisible: Bool
+    let tabs: [TabData]
+    let currentIndex: Int
+    let onSelect: (Int) -> Void
+    let onClose: (Int) -> Void
+    let onPlus: () -> Void
+    let onNavigateToURL: (String) -> Void
+    @Binding var isEditingURL: Bool
+    @Binding var pageProgress: Double
+    @Binding var pageIsLoading: Bool
+    // Actions forwarded from ContentView
+    let onReload: () -> Void
+    let onStop: () -> Void
+    let onZoomIn: () -> Void
+    let onZoomOut: () -> Void
+    let getZoomLevel: () -> Double
 
 	var edgeOffset: CGFloat { ChromeMetrics.edgeAppearOffset }
 	var appearAnimation: Animation { ChromeMetrics.springAnimation }
@@ -1279,16 +1322,22 @@ private struct HoverBarOverlay: View {
 					// ScrollView с вкладками
 					GeometryReader { proxy in
 						let availableWidth = proxy.size.width
-						TabBar(
-							tabs: tabs,
-							currentIndex: currentIndex,
-							onSelect: onSelect,
-							onClose: onClose,
-							barHeight: elementHeight,
-							onPlus: onPlus,
-							onNavigateToURL: onNavigateToURL,
-							isEditingURL: $isEditingURL
-						)
+                    TabBar(
+                        			tabs: tabs,
+                        				currentIndex: currentIndex,
+                        				onSelect: onSelect,
+                        				onClose: onClose,
+                        				barHeight: elementHeight,
+                        				onPlus: onPlus,
+                        				onNavigateToURL: onNavigateToURL,
+                        				isEditingURL: $isEditingURL,
+                        				pageIsLoading: $pageIsLoading,
+                        				onReload: onReload,
+                        				onStop: onStop,
+                        				onZoomIn: onZoomIn,
+                        				onZoomOut: onZoomOut,
+                        				getZoomLevel: getZoomLevel
+                        			)
 							.frame(width: availableWidth, height: elementHeight)
 							.blur(radius: isVisible ? 0 : ChromeMetrics.blurRadius)
 							.opacity(isVisible ? 1 : 0)
@@ -1323,7 +1372,7 @@ private struct HoverBarOverlay: View {
 				Circle()
 					.fill(Color.clear)
 					.frame(width: elementHeight, height: elementHeight)
-					.glassEffect(.clear.interactive(), in: Circle())
+					.glassEffect(.clear.interactive())
 					.shadow(color: .black.opacity(ChromeMetrics.shadowOpacity), radius: ChromeMetrics.shadowBlur, x: 0, y: ChromeMetrics.shadowOffset)
 
 				Image(systemName: "plus")
@@ -1340,33 +1389,44 @@ private struct HoverBarOverlay: View {
 
 // MARK: - Unified hover bar container
 private struct HoverBarContainer: View {
-	let position: HoverPosition
-	let barHeight: CGFloat
-	@Binding var isVisible: Bool
-	let tabs: [TabData]
-	let currentIndex: Int
-	let onSelect: (Int) -> Void
-	let onClose: (Int) -> Void
-	let onPlus: () -> Void
-	let onNavigateToURL: (String) -> Void
-	@Binding var isEditingURL: Bool
-	@Binding var pageProgress: Double
-	@Binding var pageIsLoading: Bool
+    let position: HoverPosition
+    let barHeight: CGFloat
+    @Binding var isVisible: Bool
+    let tabs: [TabData]
+    let currentIndex: Int
+    let onSelect: (Int) -> Void
+    let onClose: (Int) -> Void
+    let onPlus: () -> Void
+    let onNavigateToURL: (String) -> Void
+    @Binding var isEditingURL: Bool
+    @Binding var pageProgress: Double
+    @Binding var pageIsLoading: Bool
+    // Actions forwarded from ContentView
+    let onReload: () -> Void
+    let onStop: () -> Void
+    let onZoomIn: () -> Void
+    let onZoomOut: () -> Void
+    let getZoomLevel: () -> Double
 
-	var body: some View {
-		HoverBarOverlay(
-			position: position,
-			barHeight: barHeight,
-			isVisible: $isVisible,
-			tabs: tabs,
-			currentIndex: currentIndex,
-			onSelect: onSelect,
-			onClose: onClose,
-			onPlus: onPlus,
-			onNavigateToURL: onNavigateToURL,
-			isEditingURL: $isEditingURL,
-			pageProgress: $pageProgress,
-			pageIsLoading: $pageIsLoading
-		)
-	}
+    var body: some View {
+        HoverBarOverlay(
+            position: position,
+            barHeight: barHeight,
+            isVisible: $isVisible,
+            tabs: tabs,
+            currentIndex: currentIndex,
+            onSelect: onSelect,
+            onClose: onClose,
+            onPlus: onPlus,
+            onNavigateToURL: onNavigateToURL,
+            isEditingURL: $isEditingURL,
+            pageProgress: $pageProgress,
+            pageIsLoading: $pageIsLoading,
+            onReload: onReload,
+            onStop: onStop,
+            onZoomIn: onZoomIn,
+            onZoomOut: onZoomOut,
+            getZoomLevel: getZoomLevel
+        )
+    }
 }
