@@ -29,16 +29,19 @@ typedef void(^ContextMenuRequestCallback)(CGPoint location, BOOL hasSelection, N
 // Browser actions for context menu
 - (void)goBack;
 - (void)reload;
+ - (void)stop;
 - (void)savePageAs;
 - (void)printPage;
 - (void)inspectElement;
 - (void)loadURLString:(NSString *)urlString;
 - (void)executeJavaScript:(NSString *)script;
+- (void)zoomIn;
+- (void)zoomOut;
+- (void)setZoomLevel:(double)level;
+- (double)zoomLevel;
 - (BOOL)canGoBack;
 - (BOOL)canGoForward;
 - (NSString *)currentURL;
 @end
 
 NS_ASSUME_NONNULL_END
-
-

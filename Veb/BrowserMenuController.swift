@@ -36,56 +36,34 @@ final class BrowserMenuController {
         let menu = NSMenu(title: "Browser")
         menu.autoenablesItems = false
 
-        // Determine context and build appropriate menu
+        var addedAny = false
+        var needSeparator = false
+
+        // Text selection context
         if info.hasSelection && !info.selectedText.isEmpty {
-            // Text selection context - only text-related items
             let copyItem = NSMenuItem(title: "Copy", action: #selector(menuCopyText(_:)), keyEquivalent: "c")
             copyItem.target = self
             copyItem.representedObject = info.selectedText
             menu.addItem(copyItem)
-        } else if info.isEditable {
-            // Editable field context - only input-related items
+            addedAny = true
+            needSeparator = true
+        }
+
+        // Editable field context
+        if info.isEditable {
+            if needSeparator { menu.addItem(.separator()) }
             let pasteItem = NSMenuItem(title: "Paste", action: #selector(menuPasteText), keyEquivalent: "v")
             pasteItem.target = self
-            // Enable paste only if there's text in clipboard
             let hasTextInClipboard = NSPasteboard.general.string(forType: .string)?.isEmpty == false
             pasteItem.isEnabled = hasTextInClipboard
             menu.addItem(pasteItem)
-        } else if info.isVideo && !info.videoSourceURL.isEmpty {
-            // Video context - only video-related items
-            let downloadVideoItem = NSMenuItem(title: "Download Video", action: #selector(menuDownloadVideo(_:)), keyEquivalent: "")
-            downloadVideoItem.target = self
-            downloadVideoItem.representedObject = info.videoSourceURL
-            menu.addItem(downloadVideoItem)
+            addedAny = true
+            needSeparator = true
+        }
 
-            let saveVideoAsItem = NSMenuItem(title: "Save Video As...", action: #selector(menuSaveVideoAs(_:)), keyEquivalent: "")
-            saveVideoAsItem.target = self
-            saveVideoAsItem.representedObject = info.videoSourceURL
-            menu.addItem(saveVideoAsItem)
-
-            let pictureInPictureItem = NSMenuItem(title: "Picture-in-Picture", action: #selector(menuPictureInPicture(_:)), keyEquivalent: "")
-            pictureInPictureItem.target = self
-            pictureInPictureItem.representedObject = info.videoSourceURL
-            menu.addItem(pictureInPictureItem)
-
-        } else if info.isImage && !info.imageSourceURL.isEmpty {
-            // Image context - only image-related items
-            let saveImageItem = NSMenuItem(title: "Save Image As...", action: #selector(menuSaveImageAs(_:)), keyEquivalent: "")
-            saveImageItem.target = self
-            saveImageItem.representedObject = info.imageSourceURL
-            menu.addItem(saveImageItem)
-
-            let saveImageToDownloadsItem = NSMenuItem(title: "Save Image to Downloads", action: #selector(menuSaveImageToDownloads(_:)), keyEquivalent: "")
-            saveImageToDownloadsItem.target = self
-            saveImageToDownloadsItem.representedObject = info.imageSourceURL
-            menu.addItem(saveImageToDownloadsItem)
-
-            let copyImageItem = NSMenuItem(title: "Copy Image", action: #selector(menuCopyImage(_:)), keyEquivalent: "")
-            copyImageItem.target = self
-            copyImageItem.representedObject = info.imageSourceURL
-            menu.addItem(copyImageItem)
-        } else if info.isLink && !info.linkURL.isEmpty {
-            // Link context - only link-related items
+        // Link context (can be combined with image/video)
+        if info.isLink && !info.linkURL.isEmpty {
+            if needSeparator { menu.addItem(.separator()) }
             let openLinkItem = NSMenuItem(title: "Open Link", action: #selector(menuOpenLink(_:)), keyEquivalent: "")
             openLinkItem.target = self
             openLinkItem.representedObject = info.linkURL
@@ -100,12 +78,68 @@ final class BrowserMenuController {
             copyLinkItem.target = self
             copyLinkItem.representedObject = info.linkURL
             menu.addItem(copyLinkItem)
-        } else {
-            // Default context (empty area) - general browser items
+
+            addedAny = true
+            needSeparator = true
+        }
+
+        // Video context
+        if info.isVideo {
+            if needSeparator { menu.addItem(.separator()) }
+
+            // PiP is useful even when src is blob:/empty (e.g., YouTube)
+            let pictureInPictureItem = NSMenuItem(title: "Picture-in-Picture", action: #selector(menuPictureInPicture(_:)), keyEquivalent: "")
+            pictureInPictureItem.target = self
+            pictureInPictureItem.representedObject = info.videoSourceURL
+            menu.addItem(pictureInPictureItem)
+
+            // Download/Save only when URL is a direct retrievable resource (http/https, not blob/data)
+            if let url = URL(string: info.videoSourceURL),
+               let scheme = url.scheme?.lowercased(),
+               (scheme == "http" || scheme == "https") {
+                let downloadVideoItem = NSMenuItem(title: "Download Video", action: #selector(menuDownloadVideo(_:)), keyEquivalent: "")
+                downloadVideoItem.target = self
+                downloadVideoItem.representedObject = info.videoSourceURL
+                menu.addItem(downloadVideoItem)
+
+                let saveVideoAsItem = NSMenuItem(title: "Save Video As...", action: #selector(menuSaveVideoAs(_:)), keyEquivalent: "")
+                saveVideoAsItem.target = self
+                saveVideoAsItem.representedObject = info.videoSourceURL
+                menu.addItem(saveVideoAsItem)
+            }
+
+            addedAny = true
+            needSeparator = true
+        }
+
+        // Image context
+        if info.isImage && !info.imageSourceURL.isEmpty {
+            if needSeparator { menu.addItem(.separator()) }
+            let saveImageItem = NSMenuItem(title: "Save Image As...", action: #selector(menuSaveImageAs(_:)), keyEquivalent: "")
+            saveImageItem.target = self
+            saveImageItem.representedObject = info.imageSourceURL
+            menu.addItem(saveImageItem)
+
+            let saveImageToDownloadsItem = NSMenuItem(title: "Save Image to Downloads", action: #selector(menuSaveImageToDownloads(_:)), keyEquivalent: "")
+            saveImageToDownloadsItem.target = self
+            saveImageToDownloadsItem.representedObject = info.imageSourceURL
+            menu.addItem(saveImageToDownloadsItem)
+
+            let copyImageItem = NSMenuItem(title: "Copy Image", action: #selector(menuCopyImage(_:)), keyEquivalent: "")
+            copyImageItem.target = self
+            copyImageItem.representedObject = info.imageSourceURL
+            menu.addItem(copyImageItem)
+
+            addedAny = true
+            needSeparator = true
+        }
+
+        // Default page items if nothing contextual was added
+        if !addedAny {
             // Back
             let backItem = NSMenuItem(title: "Back", action: #selector(menuGoBack), keyEquivalent: "")
             backItem.target = self
-            backItem.isEnabled = controller.canGoBack
+            backItem.isEnabled = controller.canGoBack()
             menu.addItem(backItem)
 
             // Reload
@@ -259,77 +293,27 @@ final class BrowserMenuController {
     }
 
     @objc private func menuPictureInPicture(_ sender: NSMenuItem) {
-        // Try to use native macOS Picture-in-Picture first, then fallback to web API
-        if tryNativePictureInPicture() {
-            print("Using native macOS Picture-in-Picture")
-        } else {
-            // Fallback to web API
-            let pipScript = """
-            (function() {
-                // Find any video element on the page
-                const video = document.querySelector('video');
-                
-                if (video && typeof video.requestPictureInPicture === 'function') {
-                    video.requestPictureInPicture()
-                        .then(() => console.log('Picture-in-Picture started'))
-                        .catch(error => console.error('Picture-in-Picture failed:', error));
-                } else {
-                    console.log('Picture-in-Picture not supported or no video found');
-                }
-            })();
-            """
+        // Use standard Chromium/Web API for Picture-in-Picture
+        let pipScript = """
+        (function() {
+            const anyVideo = document.fullscreenElement instanceof HTMLVideoElement
+                ? document.fullscreenElement
+                : (document.pictureInPictureElement instanceof HTMLVideoElement
+                    ? document.pictureInPictureElement
+                    : document.querySelector('video'));
 
-            browserController?.executeJavaScript(pipScript)
-            print("Using web Picture-in-Picture API")
-        }
-    }
-    
-    private func tryNativePictureInPicture() -> Bool {
-        // Try to load private PIP.framework and use PIPViewController
-        guard let pipFramework = Bundle(path: "/System/Library/PrivateFrameworks/PIP.framework") else {
-            print("PIP.framework not found")
-            return false
-        }
-        
-        guard pipFramework.load() else {
-            print("Failed to load PIP.framework")
-            return false
-        }
-        
-        // Try to get PIPViewController class
-        guard let pipViewControllerClass = NSClassFromString("PIPViewController") else {
-            print("PIPViewController class not found")
-            return false
-        }
-        
-        // Create PIP view controller instance
-        guard let pipViewController = pipViewControllerClass.alloc() as? NSViewController else {
-            print("Failed to create PIPViewController instance")
-            return false
-        }
-        
-        // Try to call init method
-        let initSelector = #selector(NSObject.init)
-        if pipViewController.responds(to: initSelector) {
-            pipViewController.perform(initSelector)
-        }
-        
-        // Try to present as picture-in-picture
-        let presentSelector = Selector(("presentViewControllerAsPictureInPicture:"))
-        if pipViewController.responds(to: presentSelector) {
-            // We need a view controller to present - use the current one or create a simple one
-            let contentViewController = NSViewController()
-            contentViewController.view = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
-            contentViewController.view.wantsLayer = true
-            contentViewController.view.layer?.backgroundColor = NSColor.black.cgColor
-            
-            pipViewController.perform(presentSelector, with: contentViewController)
-            print("Successfully initiated native Picture-in-Picture")
-            return true
-        }
-        
-        print("PIPViewController doesn't respond to expected selectors")
-        return false
+            if (anyVideo && typeof anyVideo.requestPictureInPicture === 'function') {
+                anyVideo.requestPictureInPicture()
+                    .then(() => console.log('Picture-in-Picture started'))
+                    .catch(error => console.error('Picture-in-Picture failed:', error));
+            } else if (document.exitPictureInPicture) {
+                document.exitPictureInPicture().catch(()=>{});
+            } else {
+                console.log('Picture-in-Picture not supported or no video found');
+            }
+        })();
+        """
+        browserController?.executeJavaScript(pipScript)
     }
 
     @objc private func menuOpenLink(_ sender: NSMenuItem) {

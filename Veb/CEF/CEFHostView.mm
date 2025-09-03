@@ -502,6 +502,31 @@ void CEFEnsureInitialized(void) {
     _browser->GetMainFrame()->ExecuteJavaScript(cefScript, CefString(), 0);
 }
 
+// MARK: - Zoom Controls
+- (double)zoomLevel {
+    if (!_browser) { return 0.0; }
+    return _browser->GetHost()->GetZoomLevel();
+}
+
+- (void)setZoomLevel:(double)level {
+    if (!_browser) { return; }
+    if (level > 3.0) level = 3.0;
+    if (level < -3.0) level = -3.0;
+    _browser->GetHost()->SetZoomLevel(level);
+}
+
+- (void)zoomIn {
+    if (!_browser) { return; }
+    double current = _browser->GetHost()->GetZoomLevel();
+    [self setZoomLevel:(current + 0.25)];
+}
+
+- (void)zoomOut {
+    if (!_browser) { return; }
+    double current = _browser->GetHost()->GetZoomLevel();
+    [self setZoomLevel:(current - 0.25)];
+}
+
 - (void)_onCEFInitialized:(NSNotification *)note {
     [[NSNotificationCenter defaultCenter] removeObserver:self name:kCEFInitializedNotification object:nil];
     if (!_browser) {
@@ -546,6 +571,13 @@ void CEFEnsureInitialized(void) {
 - (void)reload {
     if (_browser) {
         _browser->Reload();
+    }
+}
+
+// Stop current page loading if any
+- (void)stop {
+    if (_browser) {
+        _browser->StopLoad();
     }
 }
 
@@ -696,19 +728,20 @@ bool SimpleClient::OnBeforePopup(CefRefPtr<CefBrowser> browser,
                                  CefBrowserSettings& /*settings*/,
                                  CefRefPtr<CefDictionaryValue>& /*extra_info*/,
                                  bool* /*no_javascript_access*/) {
-    // Intercept popup attempts (window.open, target=_blank, etc.) and forward to Swift via NSNotification.
-    // This prevents new OS windows and allows SwiftUI to create a new tab instead.
+    // Intercept popup attempts. Respect user default 'blockPopups'.
     const std::string url = target_url.ToString();
-    if (!url.empty()) {
-        // Determine foreground/background based on disposition
-        // Treat explicit background as background; most other new-window/new-tab intents become foreground
-        const bool make_active = (target_disposition != CEF_WOD_NEW_BACKGROUND_TAB);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            NSDictionary *userInfo = @{ @"url": [NSString stringWithUTF8String:url.c_str()], @"activate": @(make_active) };
-            [[NSNotificationCenter defaultCenter] postNotificationName:@"CEFNewTabRequested" object:nil userInfo:userInfo];
-        });
+    BOOL blockPopups = [[NSUserDefaults standardUserDefaults] objectForKey:@"blockPopups"] ? [[NSUserDefaults standardUserDefaults] boolForKey:@"blockPopups"] : YES;
+    if (blockPopups) {
+        if (!url.empty()) {
+            const bool make_active = (target_disposition != CEF_WOD_NEW_BACKGROUND_TAB);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSDictionary *userInfo = @{ @"url": [NSString stringWithUTF8String:url.c_str()], @"activate": @(make_active) };
+                [[NSNotificationCenter defaultCenter] postNotificationName:@"CEFNewTabRequested" object:nil userInfo:userInfo];
+            });
+        }
+        return true; // Cancel popup creation in CEF; Swift side opens a tab
     }
-    return true; // Cancel the popup creation in CEF; the Swift side will open a new tab.
+    return false; // Allow CEF popup when not blocking
 }
 
 void SimpleClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, CefRefPtr<CefContextMenuParams> params, CefRefPtr<CefMenuModel> model) {
@@ -726,62 +759,48 @@ void SimpleClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> browser, CefRefPtr<
         NSString *selectedText = hasSelection ? [NSString stringWithUTF8String:params->GetSelectionText().ToString().c_str()] : @"";
         BOOL isEditable = params->IsEditable();
 
-        // Check for media content (images and videos).
-        // Use a robust detection: prefer mediaType, then source URL heuristics.
+        // Classify media content (image/video) using Chromium's media type when available.
         BOOL isImage = NO;
         BOOL isVideo = NO;
-
-        // CEF provides media type hints via GetMediaType (if available) or type flags.
-        // Try to detect via source URL first for reliability across sites like YouTube.
+        cef_context_menu_media_type_t mediaType = params->GetMediaType();
+        if (mediaType == CM_MEDIATYPE_IMAGE) {
+            isImage = YES;
+        } else if (mediaType == CM_MEDIATYPE_VIDEO) {
+            isVideo = YES;
+        }
+        
+        // Source URL (may be empty, or blob: for MSE video like YouTube)
         CefString sourceUrl = params->GetSourceUrl();
         NSString *sourceURLStr = sourceUrl.length() ? [NSString stringWithUTF8String:sourceUrl.ToString().c_str()] : @"";
-
-        if (sourceURLStr.length > 0) {
+        
+        // Heuristic fallback when mediaType is NONE but URL suggests media
+        if (!isImage && !isVideo && sourceURLStr.length > 0) {
             NSString *lower = [sourceURLStr lowercaseString];
-            if ([lower containsString:@".mp4"] || [lower containsString:@".webm"] || [lower containsString:@".mov"] || [lower containsString:@".mkv"]) {
+            if ([lower hasPrefix:@"blob:"] || [lower containsString:@".mp4"] || [lower containsString:@".webm"] || [lower containsString:@".mov"] || [lower containsString:@".mkv"] || [lower containsString:@".avi"]) {
                 isVideo = YES;
             } else if ([lower containsString:@".png"] || [lower containsString:@".jpg"] || [lower containsString:@".jpeg"] || [lower containsString:@".gif"] || [lower containsString:@".bmp"] || [lower containsString:@".svg"]) {
                 isImage = YES;
             }
         }
-
-        // Fall back to type flags if no strong hint from URL
+        
+        // As a last resort, consult type flags (MEDIA flag) if no source URL
         if (!isImage && !isVideo) {
             int typeFlags = params->GetTypeFlags();
-            // If media flag set and the media is not editable, assume image; if media flag set and editable, treat as video if source URL not an image
             if (typeFlags & CM_TYPEFLAG_MEDIA) {
-                // If the context indicates a link to a media resource, decide by extension
-                if (sourceURLStr.length > 0) {
-                    // Already tried extensions above; if none matched, prefer video when editable flag is present
-                    isVideo = params->IsEditable();
-                    isImage = !isVideo;
-                } else {
-                    // No source URL: infer from editable flag
-                    isVideo = params->IsEditable();
-                    isImage = !isVideo;
-                }
+                // Without strong evidence, prefer image for static elements
+                isImage = YES;
             }
         }
 
         NSString *imageSourceURL = @"";
         NSString *videoSourceURL = @"";
         if (isImage || isVideo) {
-            CefString sourceUrl = params->GetSourceUrl();
-            if (sourceUrl.length() > 0) {
-                NSString *sourceURL = [NSString stringWithUTF8String:sourceUrl.ToString().c_str()];
-                // Determine if it's a video based on file extension or media type
-                if ([sourceURL.lowercaseString containsString:@".mp4"] ||
-                    [sourceURL.lowercaseString containsString:@".webm"] ||
-                    [sourceURL.lowercaseString containsString:@".avi"] ||
-                    [sourceURL.lowercaseString containsString:@".mov"] ||
-                    [sourceURL.lowercaseString containsString:@".mkv"]) {
-                    isVideo = YES;
-                    isImage = NO;
-                    videoSourceURL = sourceURL;
-                } else {
-                    isImage = YES;
-                    isVideo = NO;
-                    imageSourceURL = sourceURL;
+            if (sourceURLStr.length > 0) {
+                // For blob: URLs we still want to expose video actions like PiP, but avoid download/save URL usage
+                if (isVideo) {
+                    videoSourceURL = sourceURLStr;
+                } else if (isImage) {
+                    imageSourceURL = sourceURLStr;
                 }
             }
         }

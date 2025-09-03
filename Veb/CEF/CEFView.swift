@@ -3,6 +3,7 @@ import SwiftUI
 protocol BrowserControlling: AnyObject {
     func goBack()
     func reload()
+    func stop()
     func savePageAs()
     func printPage()
     func inspectElement()
@@ -12,27 +13,13 @@ protocol BrowserControlling: AnyObject {
     func zoomOut()
     func setZoomLevel(_ level: Double)
     func zoomLevel() -> Double
-    var canGoBack: Bool { get }
-    var canGoForward: Bool { get }
-    var currentURL: String { get }
+    func canGoBack() -> Bool
+    func canGoForward() -> Bool
+    func currentURL() -> String
 }
 
-// Make CEFContainerView conform to BrowserControlling
-extension CEFContainerView: BrowserControlling {
-    var canGoBack: Bool { canGoBack() }
-    var canGoForward: Bool { canGoForward() }
-    var currentURL: String { currentURL() }
-
-    @objc func executeJavaScript(_ script: String) {
-        // Call the Objective-C method directly via selector to avoid recursion
-        self.perform(#selector(self.executeJavaScript(_:)), with: script)
-    }
-
-    @objc func zoomIn() { self.perform(#selector(self.zoomIn)) }
-    @objc func zoomOut() { self.perform(#selector(self.zoomOut)) }
-    func setZoomLevel(_ level: Double) { self.setZoomLevel(level) }
-    func zoomLevel() -> Double { self.zoomLevel() }
-}
+// Make CEFContainerView conform to BrowserControlling (methods are implemented in Obj‑C)
+extension CEFContainerView: BrowserControlling {}
 
 struct CEFNSViewRepresentable: NSViewRepresentable {
     let urlString: String

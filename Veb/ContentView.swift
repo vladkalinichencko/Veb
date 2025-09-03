@@ -8,17 +8,6 @@
 import SwiftUI
 import Combine
 
-// MARK: - Debug logging helpers for tab interactions
-fileprivate let TABS_DEBUG_LOG: Bool = true
-fileprivate func tabsTimestamp() -> String {
-    let ms = Int(Date().timeIntervalSince1970 * 1000)
-    return String(ms)
-}
-fileprivate func tabsLog(_ message: String) {
-    guard TABS_DEBUG_LOG else { return }
-    print("[Tabs \(tabsTimestamp())ms] \(message)")
-}
-
 private func hideWindowTitle(_ window: NSWindow?) {
 	guard let window = window else { return }
 	window.titleVisibility = .hidden
@@ -93,16 +82,13 @@ final class TabsViewModel: ObservableObject {
 	}
 
 	func addNewTab(urlString: String? = nil, activate: Bool = true) {
-		tabsLog("VM.addNewTab start activate=\(activate) currentIndex=\(currentIndex) tabsCount=\(tabs.count)")
 		let url = urlString ?? "https://ya.ru"
 		let title = readableTitle(for: url)
 		let new = TabData(title: title, url: url, isLoading: true, progress: 0.0, pageTitle: title)
 		let insertIndex = min(currentIndex + 1, tabs.count)
 		tabs.insert(new, at: insertIndex)
-		tabsLog("VM.addNewTab inserted id=\(new.id) at index=\(insertIndex) tabsCount=\(tabs.count)")
 		if activate {
 			currentIndex = insertIndex
-			tabsLog("VM.addNewTab set currentIndex=\(currentIndex)")
 		}
 		isEditingURL = false // Выход из режима редактирования
 		savePersistentState()
@@ -401,6 +387,8 @@ struct ContentView: View {
 	@Environment(\.colorScheme) private var colorScheme
 
 	@State private var controllers: [UUID: BrowserControlling] = [:]
+	// Triggers an instant, non-animated scroll to the active tab
+	@State private var instantScrollTrigger: Int = 0
 
 	private func updateWindowBackground() {
 		guard let window = NSApplication.shared.windows.first else { return }
@@ -417,221 +405,15 @@ struct ContentView: View {
 
     var body: some View {
 		ZStack(alignment: .bottom) {
-				ForEach(Array(vm.tabs.enumerated()), id: \.element.id) { idx, tab in
-					CEFWebView(
-						urlString: tab.url,
-					externalProgress: Binding(
-						get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].progress : 0.0 },
-						set: { v in
-							if vm.tabs.indices.contains(idx) { vm.tabs[idx].progress = v }
-							if idx == vm.currentIndex { vm.pageProgress = v }
-						}
-					),
-					externalIsLoading: Binding(
-						get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].isLoading : false },
-						set: { v in
-							if vm.tabs.indices.contains(idx) { vm.tabs[idx].isLoading = v }
-							if idx == vm.currentIndex { vm.pageIsLoading = v }
-						}
-					),
-					externalTitle: Binding(
-						get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].pageTitle : "" },
-						set: { v in
-							if vm.tabs.indices.contains(idx) {
-								vm.tabs[idx].pageTitle = v
-								// Update the display title as well
-								if !v.isEmpty {
-									vm.tabs[idx].title = v
-								}
-							}
-						}
-					),
-						externalController: Binding(
-							get: { controllers[tab.id] },
-							set: { newVal in
-								if let v = newVal { controllers[tab.id] = v } else { controllers.removeValue(forKey: tab.id) }
-							}
-						)
-					)
-                    .ignoresSafeArea()
-                    .id("cef-view-\(tab.id)")
-						.opacity(idx == vm.currentIndex ? 1 : 0)
-						.allowsHitTesting(idx == vm.currentIndex)
-				}
-			}
+			webContent()
+		}
 		.onChange(of: vm.currentIndex) { _, new in
-			if vm.tabs.indices.contains(new) {
-				let id = vm.tabs[new].id
-				tabsLog("ContentView vm.currentIndex changed -> \(new) id=\(id)")
-			}
+			// no-op; handled later for progress/isLoading mirroring
 		}
-		.overlay(alignment: .top) {
-			if vm.pageIsLoading || vm.pageProgress < 1.0 {
-				GeometryReader { windowGeometry in
-					let progressHeight = windowGeometry.size.height / 2
+        .overlay(alignment: .top) { progressOverlay() }
+        .overlay(alignment: .top) { topOverlay() }
+        .overlay(alignment: .bottom) { bottomOverlay() }
 
-					// Используем VStack для правильного позиционирования
-					VStack(spacing: 0) {
-						if barPosition == "top" {
-							// Верхняя позиция
-							LoadingProgressLine(
-								progress: vm.pageProgress,
-								windowHeight: progressHeight,
-								position: .top
-							)
-							Spacer() // Заполняет нижнюю половину
-						} else {
-							// Нижняя позиция
-							Spacer() // Заполняет верхнюю половину
-							LoadingProgressLine(
-								progress: vm.pageProgress,
-								windowHeight: progressHeight,
-								position: .bottom
-							)
-						}
-					}
-					.frame(maxWidth: .infinity)
-					.ignoresSafeArea(.all, edges: .top)
-					.allowsHitTesting(false)
-				}
-			}
-		}
-		.overlay(alignment: .top) {
-			ZStack(alignment: .top) {
-				HoverTracker(
-					position: .top,
-					barHeight: ChromeMetrics.hoverBarHeight,
-					isVisible: Binding(get: { vm.topHoverActive }, set: { newValue in
-						// Блокируем изменения visibility в режиме редактирования URL
-						if !vm.isEditingURL {
-							vm.topHoverActive = newValue
-						}
-					})
-				)
-					.frame(height: ChromeMetrics.hoverBarHeight)
-					.allowsHitTesting(false)
-				if barPosition == "top" {
-					HoverBarContainer(
-						position: .top,
-						barHeight: ChromeMetrics.hoverBarHeight,
-						isVisible: Binding(get: { vm.topHoverActive }, set: { vm.topHoverActive = $0 }),
-						tabs: vm.tabs,
-						currentIndex: vm.currentIndex,
-						onSelect: { idx in vm.currentIndex = idx },
-						onClose: { idx in vm.closeTab(at: idx) },
-						onPlus: {
-							// Выход из режима редактирования при создании новой вкладки
-							vm.addNewTab()
-						},
-						onNavigateToURL: { url in vm.navigateToURL(url) },
-						isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
-						pageProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
-						pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 }),
-						onReload: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								c.reload()
-							}
-						},
-						onStop: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								c.stop()
-							}
-						},
-						onZoomIn: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								c.zoomIn()
-							}
-						},
-						onZoomOut: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								c.zoomOut()
-							}
-						},
-						getZoomLevel: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								return c.zoomLevel()
-							}
-							return 0.0
-						}
-					)
-					.ignoresSafeArea(.all, edges: .top)
-				}
-			}
-			// topOffset был равен 0, поэтому смещение убрано
-		}
-		.overlay(alignment: .bottom) {
-			ZStack(alignment: .bottom) {
-				if barPosition == "bottom" {
-									HoverTracker(
-					position: .bottom,
-					barHeight: ChromeMetrics.hoverBarHeight,
-					isVisible: Binding(get: { vm.bottomHoverActive }, set: { newValue in
-						// Блокируем изменения visibility в режиме редактирования URL
-						if !vm.isEditingURL {
-							vm.bottomHoverActive = newValue
-						}
-					})
-				)
-						.frame(height: ChromeMetrics.hoverBarHeight)
-						.allowsHitTesting(false)
-					HoverBarContainer(
-						position: .bottom,
-						barHeight: ChromeMetrics.hoverBarHeight,
-						isVisible: Binding(get: { vm.bottomHoverActive }, set: { vm.bottomHoverActive = $0 }),
-						tabs: vm.tabs,
-						currentIndex: vm.currentIndex,
-						onSelect: { idx in vm.currentIndex = idx },
-						onClose: { idx in vm.closeTab(at: idx) },
-						onPlus: {
-							// Выход из режима редактирования при создании новой вкладки
-							vm.addNewTab()
-						},
-						onNavigateToURL: { url in vm.navigateToURL(url) },
-						isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
-						pageProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
-						pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 }),
-						onReload: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								c.reload()
-							}
-						},
-						onStop: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								c.stop()
-							}
-						},
-						onZoomIn: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								c.zoomIn()
-							}
-						},
-						onZoomOut: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								c.zoomOut()
-							}
-						},
-						getZoomLevel: {
-							if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
-							   let c = controllers[id] {
-								return c.zoomLevel()
-							}
-							return 0.0
-						}
-					)
-					.ignoresSafeArea(.all, edges: .bottom)
-				}
-			}
-			.offset(y: barPosition == "bottom" ? -2 : 0) // bottomOffset был равен -2
-		}
 		.toolbarBackground(.hidden, for: .windowToolbar)
 
 		.onAppear {
@@ -661,6 +443,201 @@ struct ContentView: View {
 				vm.addNewTab(urlString: url, activate: activate)
 			}
 		}
+    }
+
+    @ViewBuilder
+    private func webContent() -> some View {
+        if vm.tabs.indices.contains(vm.currentIndex) {
+            let idx = vm.currentIndex
+            let tab = vm.tabs[idx]
+            let progressBinding = Binding<Double>(
+                get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].progress : 0.0 },
+                set: { v in
+                    if vm.tabs.indices.contains(idx) { vm.tabs[idx].progress = v }
+                    if idx == vm.currentIndex { vm.pageProgress = v }
+                }
+            )
+            let isLoadingBinding = Binding<Bool>(
+                get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].isLoading : false },
+                set: { v in
+                    if vm.tabs.indices.contains(idx) { vm.tabs[idx].isLoading = v }
+                    if idx == vm.currentIndex { vm.pageIsLoading = v }
+                }
+            )
+            let titleBinding = Binding<String>(
+                get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].pageTitle : "" },
+                set: { v in
+                    if vm.tabs.indices.contains(idx) {
+                        vm.tabs[idx].pageTitle = v
+                        if !v.isEmpty { vm.tabs[idx].title = v }
+                    }
+                }
+            )
+            let controllerBinding = Binding<BrowserControlling?>(
+                get: { controllers[tab.id] },
+                set: { newVal in
+                    if let v = newVal { controllers[tab.id] = v } else { controllers.removeValue(forKey: tab.id) }
+                }
+            )
+
+            CEFWebView(
+                urlString: tab.url,
+                externalProgress: progressBinding,
+                externalIsLoading: isLoadingBinding,
+                externalTitle: titleBinding,
+                externalController: controllerBinding
+            )
+            .ignoresSafeArea()
+            .id("cef-view-\(tab.id)")
+            .opacity(idx == vm.currentIndex ? 1 : 0)
+            .allowsHitTesting(idx == vm.currentIndex)
+        }
+    }
+
+    @ViewBuilder
+    private func progressOverlay() -> some View {
+        if vm.pageIsLoading || vm.pageProgress < 1.0 {
+            GeometryReader { windowGeometry in
+                let progressHeight = windowGeometry.size.height / 2
+                VStack(spacing: 0) {
+                    if barPosition == "top" {
+                        LoadingProgressLine(
+                            progress: vm.pageProgress,
+                            windowHeight: progressHeight,
+                            position: .top
+                        )
+                        Spacer()
+                    } else {
+                        Spacer()
+                        LoadingProgressLine(
+                            progress: vm.pageProgress,
+                            windowHeight: progressHeight,
+                            position: .bottom
+                        )
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .ignoresSafeArea(.all, edges: .top)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func topOverlay() -> some View {
+        ZStack(alignment: .top) {
+            HoverTracker(
+                position: .top,
+                barHeight: ChromeMetrics.hoverBarHeight,
+                isVisible: Binding(get: { vm.topHoverActive }, set: { newValue in
+                    if !vm.isEditingURL { vm.topHoverActive = newValue }
+                })
+            )
+            .frame(height: ChromeMetrics.hoverBarHeight)
+            .allowsHitTesting(false)
+
+            if barPosition == "top" {
+                HoverBarContainer(
+                    position: .top,
+                    barHeight: ChromeMetrics.hoverBarHeight,
+                    isVisible: Binding(get: { vm.topHoverActive }, set: { vm.topHoverActive = $0 }),
+                    tabs: vm.tabs,
+                    currentIndex: vm.currentIndex,
+                    onSelect: { idx in vm.currentIndex = idx },
+                    onClose: { idx in vm.closeTab(at: idx) },
+                    onPlus: {
+                        vm.addNewTab()
+                        instantScrollTrigger &+= 1
+                    },
+                    onNavigateToURL: { url in vm.navigateToURL(url) },
+                    isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
+                    pageProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
+                    pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 }),
+                    onReload: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { c.reload() }
+                    },
+                    onStop: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { c.stop() }
+                    },
+                    onZoomIn: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { c.zoomIn() }
+                    },
+                    onZoomOut: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { c.zoomOut() }
+                    },
+                    getZoomLevel: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { return c.zoomLevel() }
+                        return 0.0
+                    },
+                    instantScrollTrigger: instantScrollTrigger
+                )
+                .ignoresSafeArea(.all, edges: .top)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bottomOverlay() -> some View {
+        ZStack(alignment: .bottom) {
+            if barPosition == "bottom" {
+                HoverTracker(
+                    position: .bottom,
+                    barHeight: ChromeMetrics.hoverBarHeight,
+                    isVisible: Binding(get: { vm.bottomHoverActive }, set: { newValue in
+                        if !vm.isEditingURL { vm.bottomHoverActive = newValue }
+                    })
+                )
+                .frame(height: ChromeMetrics.hoverBarHeight)
+                .allowsHitTesting(false)
+
+                HoverBarContainer(
+                    position: .bottom,
+                    barHeight: ChromeMetrics.hoverBarHeight,
+                    isVisible: Binding(get: { vm.bottomHoverActive }, set: { vm.bottomHoverActive = $0 }),
+                    tabs: vm.tabs,
+                    currentIndex: vm.currentIndex,
+                    onSelect: { idx in vm.currentIndex = idx },
+                    onClose: { idx in vm.closeTab(at: idx) },
+                    onPlus: {
+                        vm.addNewTab()
+                        instantScrollTrigger &+= 1
+                    },
+                    onNavigateToURL: { url in vm.navigateToURL(url) },
+                    isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
+                    pageProgress: Binding(get: { vm.pageProgress }, set: { vm.pageProgress = $0 }),
+                    pageIsLoading: Binding(get: { vm.pageIsLoading }, set: { vm.pageIsLoading = $0 }),
+                    onReload: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { c.reload() }
+                    },
+                    onStop: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { c.stop() }
+                    },
+                    onZoomIn: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { c.zoomIn() }
+                    },
+                    onZoomOut: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { c.zoomOut() }
+                    },
+                    getZoomLevel: {
+                        if let id = vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : nil,
+                           let c = controllers[id] { return c.zoomLevel() }
+                        return 0.0
+                    },
+                    instantScrollTrigger: instantScrollTrigger
+                )
+                .ignoresSafeArea(.all, edges: .bottom)
+            }
+        }
+        .offset(y: barPosition == "bottom" ? -2 : 0)
     }
 
 	private func updateTrafficLightsVisibilityForCurrentMode() {
@@ -703,6 +680,8 @@ private struct TabBar: View {
     let onZoomIn: () -> Void
     let onZoomOut: () -> Void
     let getZoomLevel: () -> Double
+    // New: trigger to instantly snap to current tab (no animation)
+    let instantScrollTrigger: Int
 
 	@State private var firstTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var lastTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
@@ -715,12 +694,45 @@ private struct TabBar: View {
 	@State private var isUserDragging: Bool = false
 
     var elementHeight: CGFloat { ChromeMetrics.elementSize }
-    var sideGutter: CGFloat { ChromeMetrics.elementSize + ChromeMetrics.padding }
+    var sideGutter: CGFloat { ChromeMetrics.elementSize - ChromeMetrics.tabIconSpacing * 2 - ChromeMetrics.padding}
 
 	// Изолируем сложный ForEach в @ViewBuilder, чтобы помочь компилятору
+    // Cosine-based scale from center (1) to edges (0)
+    private func cosineScale(x: CGFloat, viewportWidth: CGFloat) -> CGFloat {
+        guard viewportWidth > 0 else { return 1 }
+        let center = viewportWidth / 2
+        let norm: CGFloat = (x - center) / (viewportWidth / 2)
+        let clamped: CGFloat = max(CGFloat(-1.0), min(CGFloat(1.0), norm))
+        let s = CGFloat(cos(Double(clamped) * Double.pi / 2.0))
+        return max(0, s)
+    }
+
     @ViewBuilder
-    private func tabItems(reader: ScrollViewProxy) -> some View {
+    private func tabItems(reader: ScrollViewProxy, viewportWidth: CGFloat) -> some View {
         ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+            // Compute horizontal scale factor based on tab center in scroll view
+            let tabCenterX = tabCentersById[tab.id] ?? (viewportWidth / 2)
+            let tabScale = cosineScale(x: tabCenterX, viewportWidth: viewportWidth)
+            // Dynamic margins computed from midpoints to neighbors
+            let leadingPad: CGFloat = {
+                guard idx > 0 else { return 0 }
+                let leftId = tabs[idx - 1].id
+                if let l = tabCentersById[leftId], let r = tabCentersById[tab.id] {
+                    let mid = (l + r) / 2
+                    return ChromeMetrics.interItemSpacing * cosineScale(x: mid, viewportWidth: viewportWidth)
+                }
+                return ChromeMetrics.interItemSpacing * cosineScale(x: viewportWidth / 2, viewportWidth: viewportWidth)
+            }()
+            let trailingPad: CGFloat = {
+                guard idx < tabs.count - 1 else { return 0 }
+                let rightId = tabs[idx + 1].id
+                if let l = tabCentersById[tab.id], let r = tabCentersById[rightId] {
+                    let mid = (l + r) / 2
+                    return ChromeMetrics.interItemSpacing * cosineScale(x: mid, viewportWidth: viewportWidth)
+                }
+                return ChromeMetrics.interItemSpacing * cosineScale(x: viewportWidth / 2, viewportWidth: viewportWidth)
+            }()
+
             TabBarItemView(
 				text: tab.pageTitle.isEmpty ? (tab.title.isEmpty ? tab.url : tab.title) : tab.pageTitle,
 				urlString: tab.url,
@@ -743,7 +755,6 @@ private struct TabBar: View {
                             }
                         }
                         // Просто обновляем currentIndex и запускаем один программный скролл
-                        tabsLog("USER tap tab idx=\(idx) id=\(tab.id)")
                         onSelect(idx)
                         let targetId = tabs[idx].id
                         withAnimation(.easeOut(duration: 0.3)) {
@@ -754,6 +765,9 @@ private struct TabBar: View {
                 onClose: { onClose(idx) },
                 isLoading: tab.isLoading
 			)
+			.padding(.leading, leadingPad)
+			.padding(.trailing, trailingPad)
+			.scaleEffect(x: tabScale, y: 1.0, anchor: .center)
 			.id(tab.id)
 			.background(
 				GeometryReader { g in
@@ -773,8 +787,8 @@ private struct TabBar: View {
 						}
 				}
 			)
-		}
-	}
+        }
+    }
 
 	// Разбиваем сложную иерархию на отдельный билдер, чтобы ускорить типизацию
 	@ViewBuilder
@@ -844,8 +858,8 @@ private struct TabBar: View {
 
         ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: ChromeMetrics.interItemSpacing) {
-                    tabItems(reader: reader)
+                HStack(spacing: 0) {
+                    tabItems(reader: reader, viewportWidth: width)
                 }
                 .padding(.leading, leadingInset)
                 .padding(.trailing, trailingInset)
@@ -860,7 +874,6 @@ private struct TabBar: View {
                 // 2) Непрерывно обновляем активную вкладку как ближайшую по позиции
                 if let nearestId = values.min(by: { abs($0.value - viewportCenter) < abs($1.value - viewportCenter) })?.key,
                    let idx = tabs.firstIndex(where: { $0.id == nearestId }), idx != currentIndex {
-                    tabsLog("Immediate select nearest idx=\(idx) id=\(nearestId)")
                     onSelect(idx)
                 }
 
@@ -868,14 +881,12 @@ private struct TabBar: View {
                 let idleDelay: TimeInterval = 0.08
                 let centerThreshold: CGFloat = 3.0
                 pendingSnap?.cancel()
-                tabsLog("Schedule idleSnap after \(idleDelay)s")
                 let work = DispatchWorkItem {
                     guard tabs.indices.contains(currentIndex) else { return }
                     let selId = tabs[currentIndex].id
                     guard let selCenter = tabCentersById[selId] else { return }
                     let error = abs(selCenter - viewportCenter)
                     if error > centerThreshold {
-                        tabsLog("idleSnap center selected id=\(selId) error=\(Int(error))")
                         withAnimation(snapAnimation) {
                             reader.scrollTo(selId, anchor: .center)
                         }
@@ -889,18 +900,15 @@ private struct TabBar: View {
                             guard let vCenter = tabCentersById[verifyId] else { return }
                             let vError = abs(vCenter - viewportCenter)
                             if vError > verifyThreshold {
-                                tabsLog("verifySnap recenter id=\(verifyId) error=\(Int(vError))")
                                 withAnimation(.easeOut(duration: 0.2)) {
                                     reader.scrollTo(verifyId, anchor: .center)
                                 }
                             } else {
-                                tabsLog("verifySnap ok; error=\(Int(vError)) <= \(Int(verifyThreshold))")
                             }
                         }
                         pendingVerifySnap = verify
                         DispatchQueue.main.asyncAfter(deadline: .now() + verifyDelay, execute: verify)
                     } else {
-                        tabsLog("idleSnap skip; error=\(Int(error)) <= \(Int(centerThreshold))")
                     }
                 }
                 pendingSnap = work
@@ -911,15 +919,16 @@ private struct TabBar: View {
                 if tabs.indices.contains(currentIndex) {
                     let id = tabs[currentIndex].id
                     DispatchQueue.main.async {
-                        tabsLog("onAppear center currentIndex=\(currentIndex) id=\(id)")
                         reader.scrollTo(id, anchor: .center)
                     }
                 }
             }
-            .onChange(of: currentIndex) { _, new in
-                if tabs.indices.contains(new) {
-                    let id = tabs[new].id
-                    tabsLog("currentIndex changed -> \(new) id=\(id)")
+            .onChange(of: currentIndex) { _, _ in }
+            // Instantly snap to the current tab when requested (no animation)
+            .onChange(of: instantScrollTrigger) { _, _ in
+                if tabs.indices.contains(currentIndex) {
+                    let id = tabs[currentIndex].id
+                    reader.scrollTo(id, anchor: .center)
                 }
             }
             
@@ -930,7 +939,6 @@ private struct TabBar: View {
                     }
                     .onEnded { _ in
                         isUserDragging = false
-                        tabsLog("dragEnded -> wait for idleSnap")
                     }
             )
         }
@@ -1281,6 +1289,8 @@ private struct HoverBarOverlay: View {
     @Binding var isEditingURL: Bool
     @Binding var pageProgress: Double
     @Binding var pageIsLoading: Bool
+    // Trigger for instant, non-animated snap to current tab
+    let instantScrollTrigger: Int
     // Actions forwarded from ContentView
     let onReload: () -> Void
     let onStop: () -> Void
@@ -1336,7 +1346,8 @@ private struct HoverBarOverlay: View {
                         				onStop: onStop,
                         				onZoomIn: onZoomIn,
                         				onZoomOut: onZoomOut,
-                        				getZoomLevel: getZoomLevel
+                        				getZoomLevel: getZoomLevel,
+                        				instantScrollTrigger: instantScrollTrigger
                         			)
 							.frame(width: availableWidth, height: elementHeight)
 							.blur(radius: isVisible ? 0 : ChromeMetrics.blurRadius)
@@ -1407,6 +1418,8 @@ private struct HoverBarContainer: View {
     let onZoomIn: () -> Void
     let onZoomOut: () -> Void
     let getZoomLevel: () -> Double
+    // Trigger for instant, non-animated snap to current tab
+    let instantScrollTrigger: Int
 
     var body: some View {
         HoverBarOverlay(
@@ -1422,6 +1435,7 @@ private struct HoverBarContainer: View {
             isEditingURL: $isEditingURL,
             pageProgress: $pageProgress,
             pageIsLoading: $pageIsLoading,
+            instantScrollTrigger: instantScrollTrigger,
             onReload: onReload,
             onStop: onStop,
             onZoomIn: onZoomIn,
