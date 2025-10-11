@@ -389,8 +389,8 @@ struct ContentView: View {
 	@State private var controllers: [UUID: BrowserControlling] = [:]
 	// Triggers an instant, non-animated scroll to the active tab
 	@State private var instantScrollTrigger: Int = 0
-	// Trigger to run delayed animated selection for newly created tab
-	@State private var newTabSelectTrigger: Int = 0
+	// Target index used for programmatic selection (clicks/new tabs)
+	@State private var targetIndex: Int = 0
 
 	private func updateWindowBackground() {
 		guard let window = NSApplication.shared.windows.first else { return }
@@ -435,13 +435,13 @@ struct ContentView: View {
 			}
 			vm.savePersistentState()
 		}
-		// Watch for delayed new-tab selection trigger and perform the same animated selection
-		.onChange(of: newTabSelectTrigger) { _, _ in
-			// perform no-op here; actual ScrollViewReader animation handled in TabBar's onPlus flow where needed
-		}
-		.onChange(of: vm.tabs) { _, _ in
-			vm.savePersistentState()
-		}
+		// unified selection handled via vm.currentIndex changes
+        .onChange(of: vm.tabs) { _, _ in
+            vm.savePersistentState()
+            // Remove controllers for tabs that no longer exist
+            let alive = Set(vm.tabs.map { $0.id })
+            controllers.keys.filter { !alive.contains($0) }.forEach { controllers.removeValue(forKey: $0) }
+        }
 		.onReceive(NotificationCenter.default.publisher(for: Notification.Name("CEFNewTabRequested"))) { note in
 			if let userInfo = note.userInfo as? [String: Any] {
 				let url = (userInfo["url"] as? String) ?? "https://ya.ru"
@@ -453,79 +453,93 @@ struct ContentView: View {
 
     @ViewBuilder
     private func webContent() -> some View {
-        if vm.tabs.indices.contains(vm.currentIndex) {
-            let idx = vm.currentIndex
-            let tab = vm.tabs[idx]
-            let progressBinding = Binding<Double>(
-                get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].progress : 0.0 },
-                set: { v in
-                    if vm.tabs.indices.contains(idx) { vm.tabs[idx].progress = v }
-                    if idx == vm.currentIndex { vm.pageProgress = v }
-                }
-            )
-            let isLoadingBinding = Binding<Bool>(
-                get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].isLoading : false },
-                set: { v in
-                    if vm.tabs.indices.contains(idx) { vm.tabs[idx].isLoading = v }
-                    if idx == vm.currentIndex { vm.pageIsLoading = v }
-                }
-            )
-            let titleBinding = Binding<String>(
-                get: { vm.tabs.indices.contains(idx) ? vm.tabs[idx].pageTitle : "" },
-                set: { v in
-                    if vm.tabs.indices.contains(idx) {
-                        vm.tabs[idx].pageTitle = v
-                        if !v.isEmpty { vm.tabs[idx].title = v }
+        // Keep all tab views alive; only hide non-active ones.
+        ZStack(alignment: .center) {
+            ForEach(vm.tabs, id: \.id) { tab in
+                // Bindings resolved by tab.id to stay valid after reorders/insertions.
+                let progressBinding = Binding<Double>(
+                    get: {
+                        guard let i = vm.tabs.firstIndex(where: { $0.id == tab.id }) else { return 0.0 }
+                        return vm.tabs[i].progress
+                    },
+                    set: { v in
+                        guard let i = vm.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+                        vm.tabs[i].progress = v
+                        if i == vm.currentIndex { vm.pageProgress = v }
                     }
-                }
-            )
-            let controllerBinding = Binding<BrowserControlling?>(
-                get: { controllers[tab.id] },
-                set: { newVal in
-                    if let v = newVal { controllers[tab.id] = v } else { controllers.removeValue(forKey: tab.id) }
-                }
-            )
+                )
+                let isLoadingBinding = Binding<Bool>(
+                    get: {
+                        guard let i = vm.tabs.firstIndex(where: { $0.id == tab.id }) else { return false }
+                        return vm.tabs[i].isLoading
+                    },
+                    set: { v in
+                        guard let i = vm.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+                        vm.tabs[i].isLoading = v
+                        if i == vm.currentIndex { vm.pageIsLoading = v }
+                    }
+                )
+                let titleBinding = Binding<String>(
+                    get: {
+                        guard let i = vm.tabs.firstIndex(where: { $0.id == tab.id }) else { return "" }
+                        return vm.tabs[i].pageTitle
+                    },
+                    set: { v in
+                        guard let i = vm.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+                        vm.tabs[i].pageTitle = v
+                        if !v.isEmpty { vm.tabs[i].title = v }
+                    }
+                )
+                let controllerBinding = Binding<BrowserControlling?>(
+                    get: { controllers[tab.id] },
+                    set: { newVal in
+                        if let v = newVal { controllers[tab.id] = v } else { controllers.removeValue(forKey: tab.id) }
+                    }
+                )
 
-            CEFWebView(
-                urlString: tab.url,
-                externalProgress: progressBinding,
-                externalIsLoading: isLoadingBinding,
-                externalTitle: titleBinding,
-                externalController: controllerBinding
-            )
-            .ignoresSafeArea()
-            .id("cef-view-\(tab.id)")
-            .opacity(idx == vm.currentIndex ? 1 : 0)
-            .allowsHitTesting(idx == vm.currentIndex)
+                CEFWebView(
+                    urlString: tab.url,
+                    externalProgress: progressBinding,
+                    externalIsLoading: isLoadingBinding,
+                    externalTitle: titleBinding,
+                    externalController: controllerBinding
+                )
+                .ignoresSafeArea()
+                .id("cef-view-\(tab.id)")
+                .opacity(tab.id == (vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : tab.id) ? 1 : 0)
+                .allowsHitTesting(tab.id == (vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : tab.id))
+                .zIndex(tab.id == (vm.tabs.indices.contains(vm.currentIndex) ? vm.tabs[vm.currentIndex].id : tab.id) ? 1 : 0)
+            }
         }
     }
 
     @ViewBuilder
     private func progressOverlay() -> some View {
-        if vm.pageIsLoading || vm.pageProgress < 1.0 {
-            GeometryReader { windowGeometry in
-                let progressHeight = windowGeometry.size.height / 2
-                VStack(spacing: 0) {
-                    if barPosition == "top" {
-                        LoadingProgressLine(
-                            progress: vm.pageProgress,
-                            windowHeight: progressHeight,
-                            position: .top
-                        )
-                        Spacer()
-                    } else {
-                        Spacer()
-                        LoadingProgressLine(
-                            progress: vm.pageProgress,
-                            windowHeight: progressHeight,
-                            position: .bottom
-                        )
-                    }
+        let visible = vm.pageIsLoading || vm.pageProgress < 1.0
+        GeometryReader { windowGeometry in
+            let progressHeight = windowGeometry.size.height / 2
+            VStack(spacing: 0) {
+                if barPosition == "top" {
+                    LoadingProgressLine(
+                        progress: vm.pageProgress,
+                        windowHeight: progressHeight,
+                        position: .top
+                    )
+                    Spacer()
+                } else {
+                    Spacer()
+                    LoadingProgressLine(
+                        progress: vm.pageProgress,
+                        windowHeight: progressHeight,
+                        position: .bottom
+                    )
                 }
-                .frame(maxWidth: .infinity)
-                .ignoresSafeArea(.all, edges: .top)
-                .allowsHitTesting(false)
             }
+            .frame(maxWidth: .infinity)
+            .ignoresSafeArea(.all, edges: .top)
+            .allowsHitTesting(false)
+            .opacity(visible ? 1 : 0)
+            .animation(.easeInOut(duration: 0.22), value: visible)
         }
     }
 
@@ -549,13 +563,20 @@ struct ContentView: View {
                     isVisible: Binding(get: { vm.topHoverActive }, set: { vm.topHoverActive = $0 }),
                     tabs: vm.tabs,
                     currentIndex: vm.currentIndex,
-                    onSelect: { idx in vm.currentIndex = idx },
-                    onClose: { idx in vm.closeTab(at: idx) },
+                    onSelect: { idx in
+                        // programmatic selection path: set targetIndex and let centralized logic scroll
+                        targetIndex = idx
+                        vm.currentIndex = idx // keep VM in sync for persisted state/other logic
+                    },
+                    onClose: { idx in
+                        if vm.tabs.indices.contains(idx) {
+                            let id = vm.tabs[idx].id
+                            controllers.removeValue(forKey: id)
+                        }
+                        vm.closeTab(at: idx)
+                    },
                     onPlus: {
                         vm.addNewTab()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                            newTabSelectTrigger &+= 1
-                        }
                     },
                     onNavigateToURL: { url in vm.navigateToURL(url) },
                     isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
@@ -582,8 +603,7 @@ struct ContentView: View {
                            let c = controllers[id] { return c.zoomLevel() }
                         return 0.0
                     },
-                    instantScrollTrigger: instantScrollTrigger,
-                    newTabSelectTrigger: newTabSelectTrigger
+                    instantScrollTrigger: instantScrollTrigger
                 )
                 .ignoresSafeArea(.all, edges: .top)
             }
@@ -610,13 +630,20 @@ struct ContentView: View {
                     isVisible: Binding(get: { vm.bottomHoverActive }, set: { vm.bottomHoverActive = $0 }),
                     tabs: vm.tabs,
                     currentIndex: vm.currentIndex,
-                    onSelect: { idx in vm.currentIndex = idx },
-                    onClose: { idx in vm.closeTab(at: idx) },
+                    onSelect: { idx in
+                        // programmatic selection path: set targetIndex and keep vm in sync
+                        targetIndex = idx
+                        vm.currentIndex = idx
+                    },
+                    onClose: { idx in
+                        if vm.tabs.indices.contains(idx) {
+                            let id = vm.tabs[idx].id
+                            controllers.removeValue(forKey: id)
+                        }
+                        vm.closeTab(at: idx)
+                    },
                     onPlus: {
                         vm.addNewTab()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                            newTabSelectTrigger &+= 1
-                        }
                     },
                     onNavigateToURL: { url in vm.navigateToURL(url) },
                     isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
@@ -643,8 +670,7 @@ struct ContentView: View {
                            let c = controllers[id] { return c.zoomLevel() }
                         return 0.0
                     },
-                    instantScrollTrigger: instantScrollTrigger,
-                    newTabSelectTrigger: newTabSelectTrigger
+                    instantScrollTrigger: instantScrollTrigger
                 )
                 .ignoresSafeArea(.all, edges: .bottom)
             }
@@ -694,15 +720,16 @@ private struct TabBar: View {
     let getZoomLevel: () -> Double
     // New: trigger to instantly snap to current tab (no animation)
     let instantScrollTrigger: Int
-    // Trigger to perform delayed animated selection for newly created tabs
-    let newTabSelectTrigger: Int
 
 	@State private var firstTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var lastTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var tabWidthById: [UUID: CGFloat] = [:]
     @State private var tabCentersById: [UUID: CGFloat] = [:]
+    @State private var pendingNearest: DispatchWorkItem? = nil
     @State private var pendingSnap: DispatchWorkItem? = nil
     @State private var pendingVerifySnap: DispatchWorkItem? = nil
+    // Track id of a tab we scrolled to programmatically so onPreferenceChange can verify
+    @State private var programmaticSelectionId: UUID? = nil
 	@State private var editingURL: String = ""
 	@FocusState private var isURLEditorFocused: Bool
 	@State private var isUserDragging: Bool = false
@@ -745,12 +772,8 @@ private struct TabBar: View {
                                 isURLEditorFocused = false
                             }
                         }
-                        // Просто обновляем currentIndex и запускаем один программный скролл
+                        // Просто обновляем currentIndex; центрация обрабатывается централизованно
                         onSelect(idx)
-                        let targetId = tabs[idx].id
-                        withAnimation(.easeOut(duration: 0.3)) {
-                            reader.scrollTo(targetId, anchor: .center)
-                        }
                     }
                 },
                 onClose: { onClose(idx) },
@@ -849,7 +872,7 @@ private struct TabBar: View {
 
         ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 0) {
+                HStack(spacing: ChromeMetrics.interItemSpacing) {
                     tabItems(reader: reader, viewportWidth: width)
                 }
                 .padding(.leading, leadingInset)
@@ -862,10 +885,67 @@ private struct TabBar: View {
                 guard !values.isEmpty else { return }
 
                 let viewportCenter = width / 2
-                // 2) Непрерывно обновляем активную вкладку как ближайшую по позиции
-                if let nearestId = values.min(by: { abs($0.value - viewportCenter) < abs($1.value - viewportCenter) })?.key,
-                   let idx = tabs.firstIndex(where: { $0.id == nearestId }), idx != currentIndex {
-                    onSelect(idx)
+                // 2) Smarter handling: если мы только что программно смещались к выбранной вкладке,
+                // ждём верификации её позиции в preferences; только после подтверждения допускаем
+                // автоматический выбор ближайшей вкладки.
+                let verifyThreshold: CGFloat = 2.0
+                if let progId = programmaticSelectionId {
+                    // If we have geometry for the programmatic target, verify and clear or re-scroll
+                    if let progCenter = values[progId] {
+                        let progError = abs(progCenter - viewportCenter)
+                        if progError <= verifyThreshold {
+                            // programmatic scroll succeeded — clear marker and do not run nearest-selection
+                            programmaticSelectionId = nil
+                        } else {
+                            // programmatic target still off-center — re-issue scroll to that id
+                            DispatchQueue.main.async {
+                                withAnimation(.easeOut(duration: 0.25)) { reader.scrollTo(progId, anchor: .center) }
+                            }
+                        }
+                    }
+                    // In any case, while programmaticSelectionId is set we skip nearest-selection.
+                    return
+                }
+
+                // If user is actively dragging, update live currentIndex immediately
+                if isUserDragging {
+                    let nearestId = values.min(by: { abs($0.value - viewportCenter) < abs($1.value - viewportCenter) })?.key
+                    if let nid = nearestId, let idx = tabs.firstIndex(where: { $0.id == nid }), idx != currentIndex {
+                        // live update only
+                        // Note: do not clear targetIndex here; user-driven position is authoritative
+                        onSelect(idx)
+                    }
+                    return
+                }
+
+                // Otherwise schedule a debounced nearest-selection (user not dragging)
+                pendingNearest?.cancel()
+                let nearestWork = DispatchWorkItem {
+                    guard !values.isEmpty else { return }
+                    let nearestId = values.min(by: { abs($0.value - viewportCenter) < abs($1.value - viewportCenter) })?.key
+                    if let nid = nearestId, let idx = tabs.firstIndex(where: { $0.id == nid }), idx != currentIndex {
+                        onSelect(idx)
+                    }
+                }
+                pendingNearest = nearestWork
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.22, execute: nearestWork)
+
+                // If the user just changed currentIndex programmatically (e.g., new tab added),
+                // and we have a center for the selected tab, ensure the ScrollView recenters to it
+                if tabs.indices.contains(currentIndex) {
+                    let selId = tabs[currentIndex].id
+                    if let selCenter = tabCentersById[selId] {
+                        let error = abs(selCenter - viewportCenter)
+                        // If selected tab isn't centered beyond threshold, request a snap
+                        if error > 3.0 {
+                            // Use the same animation as on-tap behavior
+                            DispatchQueue.main.async {
+                                withAnimation(.easeOut(duration: 0.3)) {
+                                    reader.scrollTo(selId, anchor: .center)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // 3) Доводочный снэп: после паузы центрируем выбранную вкладку, если она заметно смещена
@@ -914,7 +994,15 @@ private struct TabBar: View {
                     }
                 }
             }
-            .onChange(of: currentIndex) { _, _ in }
+            .onChange(of: currentIndex) { _, _ in
+                guard tabs.indices.contains(currentIndex) else { return }
+                let id = tabs[currentIndex].id
+                // programmatic selection path: set programmatic marker and scroll to the selected id
+                programmaticSelectionId = id
+                withAnimation(.easeOut(duration: 0.28)) {
+                    reader.scrollTo(id, anchor: .center)
+                }
+            }
             // Instantly snap to the current tab when requested (no animation)
             .onChange(of: instantScrollTrigger) { _, _ in
                 if tabs.indices.contains(currentIndex) {
@@ -923,15 +1011,7 @@ private struct TabBar: View {
                 }
             }
 
-            // Delayed animated selection for newly created tab (matches on-tap behavior)
-            .onChange(of: newTabSelectTrigger) { _, _ in
-                if tabs.indices.contains(currentIndex) {
-                    let id = tabs[currentIndex].id
-                    withAnimation(.easeOut(duration: 0.3)) {
-                        reader.scrollTo(id, anchor: .center)
-                    }
-                }
-            }
+            // unified behavior: respond to vm.currentIndex changes (tap/new tab)
             
             .simultaneousGesture(
                 DragGesture(minimumDistance: 1)
@@ -1298,8 +1378,6 @@ private struct HoverBarOverlay: View {
     let onZoomIn: () -> Void
     let onZoomOut: () -> Void
     let getZoomLevel: () -> Double
-    // Trigger to perform delayed animated selection for newly created tabs
-    let newTabSelectTrigger: Int
 
 	var edgeOffset: CGFloat { ChromeMetrics.edgeAppearOffset }
 	var appearAnimation: Animation { ChromeMetrics.springAnimation }
@@ -1350,8 +1428,7 @@ private struct HoverBarOverlay: View {
                         				onZoomIn: onZoomIn,
                         				onZoomOut: onZoomOut,
                         				getZoomLevel: getZoomLevel,
-                        				instantScrollTrigger: instantScrollTrigger,
-                        				newTabSelectTrigger: newTabSelectTrigger
+                        				instantScrollTrigger: instantScrollTrigger
                         			)
 							.frame(width: availableWidth, height: elementHeight)
 							.blur(radius: isVisible ? 0 : ChromeMetrics.blurRadius)
@@ -1424,8 +1501,6 @@ private struct HoverBarContainer: View {
     let getZoomLevel: () -> Double
     // Trigger for instant, non-animated snap to current tab
     let instantScrollTrigger: Int
-    // Trigger to perform delayed animated selection for newly created tabs
-    let newTabSelectTrigger: Int
 
     var body: some View {
         HoverBarOverlay(
@@ -1446,8 +1521,7 @@ private struct HoverBarContainer: View {
             onStop: onStop,
             onZoomIn: onZoomIn,
             onZoomOut: onZoomOut,
-            getZoomLevel: getZoomLevel,
-            newTabSelectTrigger: newTabSelectTrigger
+            getZoomLevel: getZoomLevel
         )
     }
 }
