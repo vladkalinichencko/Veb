@@ -34,7 +34,7 @@ private enum ChromeMetrics {
 	static let blurRadius: CGFloat = 20
 	// Типографика вкладок
 	static let tabFontSize: CGFloat = 17
-	static let tabPadding: CGFloat = 12
+	static let tabPadding: CGFloat = 16
 	// Размеры вкладок
 	static let tabMinWidth: CGFloat = 88
 	static let tabMaxWidth: CGFloat = 220
@@ -175,12 +175,12 @@ fileprivate struct FaviconViewSmall: View {
                     case .failure(_):
                         Image(systemName: "globe").font(.system(size: ChromeMetrics.tabIconSize))
                     default:
-                        ProgressView().scaleEffect(0.6)
+                        ProgressView().scaleEffect(0.5)
                             .frame(width: ChromeMetrics.tabIconSize, height: ChromeMetrics.tabIconSize)
                     }
                 }
             } else if isResolving {
-                ProgressView().scaleEffect(0.6)
+                ProgressView().scaleEffect(0.5)
                     .frame(width: ChromeMetrics.tabIconSize, height: ChromeMetrics.tabIconSize)
             } else {
                 Image(systemName: "globe").font(.system(size: ChromeMetrics.tabIconSize))
@@ -389,6 +389,8 @@ struct ContentView: View {
 	@State private var controllers: [UUID: BrowserControlling] = [:]
 	// Triggers an instant, non-animated scroll to the active tab
 	@State private var instantScrollTrigger: Int = 0
+	// Trigger to run delayed animated selection for newly created tab
+	@State private var newTabSelectTrigger: Int = 0
 
 	private func updateWindowBackground() {
 		guard let window = NSApplication.shared.windows.first else { return }
@@ -432,6 +434,10 @@ struct ContentView: View {
 				vm.pageIsLoading = vm.tabs[newIndex].isLoading
 			}
 			vm.savePersistentState()
+		}
+		// Watch for delayed new-tab selection trigger and perform the same animated selection
+		.onChange(of: newTabSelectTrigger) { _, _ in
+			// perform no-op here; actual ScrollViewReader animation handled in TabBar's onPlus flow where needed
 		}
 		.onChange(of: vm.tabs) { _, _ in
 			vm.savePersistentState()
@@ -547,7 +553,9 @@ struct ContentView: View {
                     onClose: { idx in vm.closeTab(at: idx) },
                     onPlus: {
                         vm.addNewTab()
-                        instantScrollTrigger &+= 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            newTabSelectTrigger &+= 1
+                        }
                     },
                     onNavigateToURL: { url in vm.navigateToURL(url) },
                     isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
@@ -574,7 +582,8 @@ struct ContentView: View {
                            let c = controllers[id] { return c.zoomLevel() }
                         return 0.0
                     },
-                    instantScrollTrigger: instantScrollTrigger
+                    instantScrollTrigger: instantScrollTrigger,
+                    newTabSelectTrigger: newTabSelectTrigger
                 )
                 .ignoresSafeArea(.all, edges: .top)
             }
@@ -605,7 +614,9 @@ struct ContentView: View {
                     onClose: { idx in vm.closeTab(at: idx) },
                     onPlus: {
                         vm.addNewTab()
-                        instantScrollTrigger &+= 1
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                            newTabSelectTrigger &+= 1
+                        }
                     },
                     onNavigateToURL: { url in vm.navigateToURL(url) },
                     isEditingURL: Binding(get: { vm.isEditingURL }, set: { vm.isEditingURL = $0 }),
@@ -632,7 +643,8 @@ struct ContentView: View {
                            let c = controllers[id] { return c.zoomLevel() }
                         return 0.0
                     },
-                    instantScrollTrigger: instantScrollTrigger
+                    instantScrollTrigger: instantScrollTrigger,
+                    newTabSelectTrigger: newTabSelectTrigger
                 )
                 .ignoresSafeArea(.all, edges: .bottom)
             }
@@ -682,6 +694,8 @@ private struct TabBar: View {
     let getZoomLevel: () -> Double
     // New: trigger to instantly snap to current tab (no animation)
     let instantScrollTrigger: Int
+    // Trigger to perform delayed animated selection for newly created tabs
+    let newTabSelectTrigger: Int
 
 	@State private var firstTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
 	@State private var lastTabWidthMeasured: CGFloat = ChromeMetrics.tabMinWidth
@@ -710,29 +724,6 @@ private struct TabBar: View {
     @ViewBuilder
     private func tabItems(reader: ScrollViewProxy, viewportWidth: CGFloat) -> some View {
         ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
-            // Compute horizontal scale factor based on tab center in scroll view
-            let tabCenterX = tabCentersById[tab.id] ?? (viewportWidth / 2)
-            let tabScale = cosineScale(x: tabCenterX, viewportWidth: viewportWidth)
-            // Dynamic margins computed from midpoints to neighbors
-            let leadingPad: CGFloat = {
-                guard idx > 0 else { return 0 }
-                let leftId = tabs[idx - 1].id
-                if let l = tabCentersById[leftId], let r = tabCentersById[tab.id] {
-                    let mid = (l + r) / 2
-                    return ChromeMetrics.interItemSpacing * cosineScale(x: mid, viewportWidth: viewportWidth)
-                }
-                return ChromeMetrics.interItemSpacing * cosineScale(x: viewportWidth / 2, viewportWidth: viewportWidth)
-            }()
-            let trailingPad: CGFloat = {
-                guard idx < tabs.count - 1 else { return 0 }
-                let rightId = tabs[idx + 1].id
-                if let l = tabCentersById[tab.id], let r = tabCentersById[rightId] {
-                    let mid = (l + r) / 2
-                    return ChromeMetrics.interItemSpacing * cosineScale(x: mid, viewportWidth: viewportWidth)
-                }
-                return ChromeMetrics.interItemSpacing * cosineScale(x: viewportWidth / 2, viewportWidth: viewportWidth)
-            }()
-
             TabBarItemView(
 				text: tab.pageTitle.isEmpty ? (tab.title.isEmpty ? tab.url : tab.title) : tab.pageTitle,
 				urlString: tab.url,
@@ -765,9 +756,9 @@ private struct TabBar: View {
                 onClose: { onClose(idx) },
                 isLoading: tab.isLoading
 			)
-			.padding(.leading, leadingPad)
-			.padding(.trailing, trailingPad)
-			.scaleEffect(x: tabScale, y: 1.0, anchor: .center)
+			// .padding(.leading, leadingPad)
+			// .padding(.trailing, trailingPad)
+			// .scaleEffect(x: tabScale, y: 1.0, anchor: .center)
 			.id(tab.id)
 			.background(
 				GeometryReader { g in
@@ -854,7 +845,7 @@ private struct TabBar: View {
         let trailingInset = max(0, width / 2 - lastTabWidthMeasured / 2)
 
         // Более плавная анимация прикрепления к центру
-        let snapAnimation = Animation.easeOut(duration: 0.3)
+        let snapAnimation = Animation.easeOut(duration: 0.5)
 
         ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -878,7 +869,7 @@ private struct TabBar: View {
                 }
 
                 // 3) Доводочный снэп: после паузы центрируем выбранную вкладку, если она заметно смещена
-                let idleDelay: TimeInterval = 0.08
+                let idleDelay: TimeInterval = 0.05
                 let centerThreshold: CGFloat = 3.0
                 pendingSnap?.cancel()
                 let work = DispatchWorkItem {
@@ -891,7 +882,7 @@ private struct TabBar: View {
                             reader.scrollTo(selId, anchor: .center)
                         }
                         // Пост-верификация один раз после завершения анимации
-                        let verifyDelay: TimeInterval = 0.30
+                        let verifyDelay: TimeInterval = 0.3
                         let verifyThreshold: CGFloat = 2.0
                         pendingVerifySnap?.cancel()
                         let verify = DispatchWorkItem {
@@ -929,6 +920,16 @@ private struct TabBar: View {
                 if tabs.indices.contains(currentIndex) {
                     let id = tabs[currentIndex].id
                     reader.scrollTo(id, anchor: .center)
+                }
+            }
+
+            // Delayed animated selection for newly created tab (matches on-tap behavior)
+            .onChange(of: newTabSelectTrigger) { _, _ in
+                if tabs.indices.contains(currentIndex) {
+                    let id = tabs[currentIndex].id
+                    withAnimation(.easeOut(duration: 0.3)) {
+                        reader.scrollTo(id, anchor: .center)
+                    }
                 }
             }
             
@@ -1297,6 +1298,8 @@ private struct HoverBarOverlay: View {
     let onZoomIn: () -> Void
     let onZoomOut: () -> Void
     let getZoomLevel: () -> Double
+    // Trigger to perform delayed animated selection for newly created tabs
+    let newTabSelectTrigger: Int
 
 	var edgeOffset: CGFloat { ChromeMetrics.edgeAppearOffset }
 	var appearAnimation: Animation { ChromeMetrics.springAnimation }
@@ -1347,7 +1350,8 @@ private struct HoverBarOverlay: View {
                         				onZoomIn: onZoomIn,
                         				onZoomOut: onZoomOut,
                         				getZoomLevel: getZoomLevel,
-                        				instantScrollTrigger: instantScrollTrigger
+                        				instantScrollTrigger: instantScrollTrigger,
+                        				newTabSelectTrigger: newTabSelectTrigger
                         			)
 							.frame(width: availableWidth, height: elementHeight)
 							.blur(radius: isVisible ? 0 : ChromeMetrics.blurRadius)
@@ -1420,6 +1424,8 @@ private struct HoverBarContainer: View {
     let getZoomLevel: () -> Double
     // Trigger for instant, non-animated snap to current tab
     let instantScrollTrigger: Int
+    // Trigger to perform delayed animated selection for newly created tabs
+    let newTabSelectTrigger: Int
 
     var body: some View {
         HoverBarOverlay(
@@ -1440,7 +1446,8 @@ private struct HoverBarContainer: View {
             onStop: onStop,
             onZoomIn: onZoomIn,
             onZoomOut: onZoomOut,
-            getZoomLevel: getZoomLevel
+            getZoomLevel: getZoomLevel,
+            newTabSelectTrigger: newTabSelectTrigger
         )
     }
 }
