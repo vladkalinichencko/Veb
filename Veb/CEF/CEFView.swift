@@ -74,8 +74,12 @@ struct CEFNSViewRepresentable: NSViewRepresentable {
 
         // Set up controller reference asynchronously to avoid state modification during view update
         DispatchQueue.main.async {
-            controller = v
-            menuController.browserController = v
+            if controller !== v {
+                controller = v
+            }
+            if menuController.browserController !== v {
+                menuController.browserController = v
+            }
         }
         return v
     }
@@ -93,8 +97,12 @@ struct CEFNSViewRepresentable: NSViewRepresentable {
         
         // Update controller references asynchronously to avoid state modification during view update
         DispatchQueue.main.async {
-            controller = nsView
-            menuController.browserController = nsView
+            if controller !== nsView {
+                controller = nsView
+            }
+            if menuController.browserController !== nsView {
+                menuController.browserController = nsView
+            }
         }
     }
 
@@ -126,7 +134,7 @@ struct CEFWebView: View {
     @State private var internalProgress: Double = 0
     @State private var internalIsLoading: Bool = false
     @State private var internalTitle: String = ""
-    @State private var controller: BrowserControlling?
+    @State private var internalController: BrowserControlling?
     @State private var menuController = BrowserMenuController(browserController: nil)
 
     private var progressBinding: Binding<Double> {
@@ -141,22 +149,20 @@ struct CEFWebView: View {
         externalTitle ?? $internalTitle
     }
 
+    private var controllerBinding: Binding<BrowserControlling?> {
+        externalController ?? $internalController
+    }
+
     var body: some View {
         ZStack(alignment: .top) {
             CEFNSViewRepresentable(
                 urlString: urlString,
-                controller: $controller,
+                controller: controllerBinding,
                 menuController: menuController,
                 progress: progressBinding,
                 isLoading: isLoadingBinding,
                 title: titleBinding
             )
-        }
-        .onAppear {
-            // Propagate controller out when requested (controller is set asynchronously)
-            if let ext = externalController {
-                ext.wrappedValue = controller
-            }
         }
     }
 }

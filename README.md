@@ -1,6 +1,30 @@
 # Veb
 
-Veb is a web-browser for macOS. Built on Chromium, it is performant and prioritized website's responsiveness. Built primarily with SwiftUI, it has a beautiful minimal responsive UI. Veb has the absolute minimum of settings, sidebars, split-screens, tab bars, status bars, default windows, etc. Instead, Veb has a very responsive and fluid UI, a very convenient multi-window and PiP management, and a system-wide search field.
+> **Status:** Early prototype. Veb is under active development; many items in the task list below are planned rather than implemented.
+
+Veb is a web-browser for macOS. Built on Chromium (CEF), it focuses on minimal SwiftUI chrome and responsive browsing.
+
+## Build prerequisites
+
+- macOS on Apple Silicon (`arm64`), deployment target `26.0`
+- Xcode 26+
+- Python 3 (used by `scripts/fetch_cef.sh` to select the latest stable CEF archive)
+- CMake (optional; `scripts/build_cef_wrapper.sh` downloads a local copy if `cmake` is not on `PATH`)
+
+### Setup
+
+1. Download CEF binaries into `ThirdParty/cef/`:
+   ```bash
+   ./scripts/fetch_cef.sh
+   ```
+2. Configure code signing locally: select your team in Xcode under Signing & Capabilities, or copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig` (gitignored), set `DEVELOPMENT_TEAM`, and reference it as a configuration file in Xcode.
+3. Open `Veb.xcodeproj` and build the `Veb` target. The build phases invoke `scripts/build_cef_wrapper.sh` and `scripts/embed_cef.sh` automatically.
+
+### Security & sandboxing note
+
+- Remote debugging (`--remote-debugging-port=9222`) and verbose CEF logging are enabled only in `DEBUG` builds.
+- Web security and TLS verification remain enabled in all configurations.
+- CEF currently runs with `no-sandbox` while helper bundles are copied from the main executable and ad-hoc signed. `Release` entitlements enable macOS App Sandbox, while `Debug` entitlements omit it; aligning helper signing with the Chromium sandbox is tracked under Release tasks below.
 
 ## Architecture
 

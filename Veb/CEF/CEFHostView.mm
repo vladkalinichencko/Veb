@@ -108,7 +108,8 @@ private:
 class SimpleApp : public CefApp, public CefBrowserProcessHandler {
 public:
     void OnBeforeCommandLineProcessing(const CefString& process_type, CefRefPtr<CefCommandLine> command_line) override {
-        // Always avoid sandbox for this packaging setup
+        // CEF sandbox is currently disabled because helper apps are copied from
+        // the main executable and ad-hoc signed without Chromium sandbox setup.
         command_line->AppendSwitch("no-sandbox");
 
         // Performance and GPU/Metal features
@@ -129,22 +130,16 @@ public:
         command_line->AppendSwitch("disable-domain-reliability");
         command_line->AppendSwitch("no-pings");
         command_line->AppendSwitchWithValue("disable-features", "MetricsReporting,UKM");
+#ifdef DEBUG
         command_line->AppendSwitchWithValue("remote-debugging-port", "9222");
+#endif
 
         // Keep extensions, but disable the Cast/Media Router component extension specifically
         command_line->AppendSwitchWithValue("load-media-router-component-extension", "0");
 
-        // Network and SSL fixes for sandboxed environment
-        command_line->AppendSwitch("ignore-certificate-errors");
-        command_line->AppendSwitch("ignore-ssl-errors");
-        command_line->AppendSwitch("ignore-certificate-errors-spki-list");
-        command_line->AppendSwitch("ignore-ssl-errors-ignore-untrusted");
-        command_line->AppendSwitch("disable-web-security");
-        command_line->AppendSwitch("allow-running-insecure-content");
         command_line->AppendSwitch("disable-background-timer-throttling");
         command_line->AppendSwitch("disable-renderer-backgrounding");
 
-        // NOTE: We intentionally do NOT disable VizDisplayCompositor and do NOT disable web security here
         (void)process_type;
     }
 
@@ -160,17 +155,12 @@ public:
         command_line->AppendSwitchWithValue("framework-dir-path", cefFrameworkURL.path.UTF8String);
         command_line->AppendSwitchWithValue("resources-dir-path", resourcesDir.path.UTF8String);
         command_line->AppendSwitchWithValue("locales-dir-path", localesDir.path.UTF8String);
+        // Must match main process setting while helpers are ad-hoc signed without Chromium sandbox init.
         command_line->AppendSwitch("no-sandbox");
 
         // Mirror key performance/privacy flags to child processes where relevant
         command_line->AppendSwitchWithValue("enable-features", "Metal,CanvasOopRasterization,UseSkiaRenderer");
         command_line->AppendSwitchWithValue("disable-features", "MetricsReporting,UKM");
-
-        // Network and SSL fixes for child processes
-        command_line->AppendSwitch("ignore-certificate-errors");
-        command_line->AppendSwitch("ignore-ssl-errors");
-        command_line->AppendSwitch("disable-web-security");
-        command_line->AppendSwitch("allow-running-insecure-content");
     }
 
 private:
@@ -181,12 +171,9 @@ private:
 class HelperApp : public CefApp {
 public:
     void OnBeforeCommandLineProcessing(const CefString& process_type, CefRefPtr<CefCommandLine> command_line) override {
+        // Must match main process setting while helpers are ad-hoc signed without Chromium sandbox init.
         command_line->AppendSwitch("no-sandbox");
-        // Network and SSL fixes for helper processes
-        command_line->AppendSwitch("ignore-certificate-errors");
-        command_line->AppendSwitch("ignore-ssl-errors");
-        command_line->AppendSwitch("disable-web-security");
-        command_line->AppendSwitch("allow-running-insecure-content");
+        (void)process_type;
     }
 
 private:
@@ -328,6 +315,7 @@ void CEFEnsureInitialized(void) {
     CefMainArgs main_args;
     CefSettings settings;
     
+    // Required while CEF helper bundles are copied from the main app and ad-hoc signed.
     settings.no_sandbox = true;
 
     settings.command_line_args_disabled = false;
@@ -366,7 +354,11 @@ void CEFEnsureInitialized(void) {
             CefString(&settings.browser_subprocess_path) = helperPath.UTF8String;
         }
 
+#ifdef DEBUG
         settings.log_severity = LOGSEVERITY_VERBOSE;
+#else
+        settings.log_severity = LOGSEVERITY_WARNING;
+#endif
         NSURL *logFile = [cefDir URLByAppendingPathComponent:@"cef.log"];
         CefString(&settings.log_file) = logFile.path.UTF8String;
     }
@@ -581,6 +573,17 @@ void CEFEnsureInitialized(void) {
     }
 }
 
+static NSString *EscapeHTML(NSString *input) {
+    if (!input) { return @""; }
+    NSMutableString *escaped = [input mutableCopy];
+    [escaped replaceOccurrencesOfString:@"&" withString:@"&amp;" options:0 range:NSMakeRange(0, escaped.length)];
+    [escaped replaceOccurrencesOfString:@"\"" withString:@"&quot;" options:0 range:NSMakeRange(0, escaped.length)];
+    [escaped replaceOccurrencesOfString:@"'" withString:@"&#39;" options:0 range:NSMakeRange(0, escaped.length)];
+    [escaped replaceOccurrencesOfString:@"<" withString:@"&lt;" options:0 range:NSMakeRange(0, escaped.length)];
+    [escaped replaceOccurrencesOfString:@">" withString:@"&gt;" options:0 range:NSMakeRange(0, escaped.length)];
+    return escaped;
+}
+
 - (void)savePageAs {
     if (!_browser) return;
     
@@ -597,7 +600,8 @@ void CEFEnsureInitialized(void) {
                     // Get page source and save it
                     // For now, we'll save the URL to the file as a simple HTML redirect
                     NSString *url = [NSString stringWithUTF8String:frame->GetURL().ToString().c_str()];
-                    NSString *htmlContent = [NSString stringWithFormat:@"<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"0;url=%@\"></head><body><p>Redirecting to <a href=\"%@\">%@</a></p></body></html>", url, url, url];
+                    NSString *escapedURL = EscapeHTML(url);
+                    NSString *htmlContent = [NSString stringWithFormat:@"<!DOCTYPE html><html><head><meta http-equiv=\"refresh\" content=\"0;url=%@\"></head><body><p>Redirecting to <a href=\"%@\">%@</a></p></body></html>", escapedURL, escapedURL, escapedURL];
                     [htmlContent writeToURL:panel.URL atomically:YES encoding:NSUTF8StringEncoding error:nil];
                 }
             }
